@@ -4,11 +4,8 @@ use thiserror::Error;
 
 use crate::{
     service::{
-        persistence::{entity, transaction},
-        provider_store::types::{Format, Preset},
-    },
-    system::System,
-    types::{AgentActorState, NetworkParameter},
+        agent_actor::AgentActorState, persistence::{entity, transaction}, provider_store::types::{Format, Preset},
+    }, system::System, types::NetworkParameter,
 };
 
 #[derive(Serialize)]
