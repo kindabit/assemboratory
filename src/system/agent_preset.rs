@@ -41,6 +41,24 @@ pub struct AgentPresetSanitized {
     pub network_parameter: NetworkParameter,
 }
 
+impl From<entity::agent_preset::Model> for AgentPresetSanitized {
+    fn from(model: entity::agent_preset::Model) -> Self {
+        Self {
+            name: model.name,
+            description: model.description,
+            provider_id: model.provider_id,
+            model_id: model.model_id,
+            format: Format::from_string(&model.format)
+                .expect(&format!("invalid format: {}", model.format)),
+            preset: Preset::from_string(&model.preset)
+                .expect(&format!("invalid preset: {}", model.preset)),
+            network_parameter: serde_json::from_value(model.network_parameter.clone()).expect(
+                &format!("invalid network parameter: {}", model.network_parameter),
+            ),
+        }
+    }
+}
+
 impl System {
     /// 新建或更新 Agent Preset
     ///
@@ -147,19 +165,75 @@ impl System {
         if let Some(key_ref) = obsolete_key_ref {
             secret_store::delete(&key_ref).await?;
         }
-        Ok(AgentPresetSanitized {
-            name: model.name,
-            description: model.description,
-            provider_id: model.provider_id,
-            model_id: model.model_id,
-            format: Format::from_string(&model.format)
-                .expect(&format!("invalid format: {}", model.format)),
-            preset: Preset::from_string(&model.preset)
-                .expect(&format!("invalid preset: {}", model.preset)),
-            network_parameter: serde_json::from_value(model.network_parameter.clone()).expect(
-                &format!("invalid network parameter: {}", model.network_parameter),
-            ),
+        Ok(model.into())
+    }
+
+    /// 获取所有 Agent Preset
+    pub async fn list_agent_presets(
+        &self,
+    ) -> Result<Vec<AgentPresetSanitized>, ListAgentPresetsError> {
+        let models = transaction(&self.persistence, async |transaction| {
+            entity::agent_preset::Entity::find().all(transaction).await
         })
+        .await
+        .map_err(|error| match error {
+            TransactionError::Connection(error) | TransactionError::Transaction(error) => {
+                ListAgentPresetsError::FailToAccessDatabase(error)
+            }
+        })?;
+        Ok(models.into_iter().map(AgentPresetSanitized::from).collect())
+    }
+
+    /// 删除 Agent Preset
+    ///
+    /// 首先检查该 Agent Preset 是否存在，如果存在则删除。
+    /// 然后检查被删除的 key 是否还有其它 Agent 或 Agent Preset 在使用，如果没有则从操作系统 keyring 中删除该 key 。
+    /// 最后返回被删除的 Agent Preset 。
+    pub async fn delete_agent_preset(
+        &self,
+        name: &str,
+    ) -> Result<AgentPresetSanitized, DeleteAgentPresetError> {
+        let _lock = self.secret_store_transaction_lock.lock().await;
+        let name = name.to_owned();
+        let (model, obsolete_key_ref) = transaction(&self.persistence, async |transaction| {
+            let model = entity::agent_preset::Entity::find_by_id(name.as_str())
+                .one(transaction)
+                .await?
+                .ok_or_else(|| DeleteAgentPresetError::NotFound { name: name.clone() })?;
+            let key_ref = model.key_ref.clone();
+            entity::agent_preset::Entity::delete_by_id(name.as_str())
+                .exec(transaction)
+                .await?;
+
+            let used_by_agent = entity::agent::Entity::find()
+                .filter(entity::agent::Column::KeyRef.eq(&key_ref))
+                .one(transaction)
+                .await?
+                .is_some();
+            let used_by_preset = if used_by_agent {
+                true
+            } else {
+                entity::agent_preset::Entity::find()
+                    .filter(entity::agent_preset::Column::KeyRef.eq(&key_ref))
+                    .one(transaction)
+                    .await?
+                    .is_some()
+            };
+            let obsolete_key_ref = if used_by_preset { None } else { Some(key_ref) };
+            Ok((model, obsolete_key_ref))
+        })
+        .await
+        .map_err(|error| match error {
+            TransactionError::Connection(error) => {
+                DeleteAgentPresetError::FailToAccessDatabase(error)
+            }
+            TransactionError::Transaction(error) => error,
+        })?;
+
+        if let Some(key_ref) = obsolete_key_ref {
+            secret_store::delete(&key_ref).await?;
+        }
+        Ok(model.into())
     }
 }
 
@@ -175,6 +249,22 @@ pub enum UpsertAgentPresetError {
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
     FailToSetKey(#[from] secret_store::SetError),
+    #[error(transparent)]
+    FailToDeleteKey(#[from] secret_store::DeleteError),
+}
+
+#[derive(Error, Debug)]
+pub enum ListAgentPresetsError {
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
+}
+
+#[derive(Error, Debug)]
+pub enum DeleteAgentPresetError {
+    #[error("agent preset {name} does not exist")]
+    NotFound { name: String },
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
     FailToDeleteKey(#[from] secret_store::DeleteError),
 }
