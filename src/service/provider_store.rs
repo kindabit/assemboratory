@@ -1,0 +1,86 @@
+pub mod types;
+
+use thiserror::Error;
+
+use crate::service::provider_store::types::{Format, Model, Preset, Provider};
+
+pub struct ProviderStore {
+    providers: Vec<Provider>,
+}
+
+impl ProviderStore {
+    pub fn new(providers: Vec<Provider>) -> Self {
+        Self { providers }
+    }
+
+    pub fn providers(&self) -> &[Provider] {
+        &self.providers
+    }
+
+    pub fn validate_quad<'a>(
+        &'a self,
+        provider_id: &str,
+        model_id: &str,
+        format: Format,
+        preset: Preset,
+    ) -> Result<(&'a Provider, &'a Model), ValidateQuadError> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .ok_or_else(|| ValidateQuadError::UnknownProvider {
+                provider_id: provider_id.to_owned(),
+            })?;
+        let model =
+            provider
+                .get_model_by_id(model_id)
+                .ok_or_else(|| ValidateQuadError::UnknownModel {
+                    provider_id: provider.id().to_owned(),
+                    model_id: model_id.to_owned(),
+                })?;
+        if !provider.validate_format(model.id(), format) {
+            return Err(ValidateQuadError::UnsupportedFormat {
+                provider_id: provider.id().to_owned(),
+                model_id: model.id().to_owned(),
+                format,
+            });
+        }
+        if !provider.validate_preset(model.id(), preset) {
+            return Err(ValidateQuadError::UnsupportedPreset {
+                provider_id: provider.id().to_owned(),
+                model_id: model.id().to_owned(),
+                preset,
+            });
+        }
+        Ok((provider, model))
+    }
+}
+
+pub fn create_provider_store() -> ProviderStore {
+    ProviderStore::new(vec![Provider::new(include_str!(
+        "./provider_store/data/commandcode.json"
+    ))])
+}
+
+#[derive(Error, Debug)]
+pub enum ValidateQuadError {
+    #[error("unknown provider {provider_id}")]
+    UnknownProvider { provider_id: String },
+    #[error("unknown model {model_id} of provider {provider_id}")]
+    UnknownModel {
+        provider_id: String,
+        model_id: String,
+    },
+    #[error("unsupported format {format:?} of model {model_id} of provider {provider_id}")]
+    UnsupportedFormat {
+        provider_id: String,
+        model_id: String,
+        format: Format,
+    },
+    #[error("unsupported preset {preset:?} of model {model_id} of provider {provider_id}")]
+    UnsupportedPreset {
+        provider_id: String,
+        model_id: String,
+        preset: Preset,
+    },
+}

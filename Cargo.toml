@@ -1,0 +1,38 @@
+[workspace]
+members = []
+default-members = ["."]
+
+[package]
+name = "assemboratory"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["macros", "multipart"] }
+base64 = "0.22"
+chrono = "0.4"
+derive_more = { version = "2.1.1", features = ["display"] }
+futures-util = "0.3.34"
+# keyring 3 默认使用 mock；必须显式启用各平台的真实系统凭据存储。
+keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
+mime = "0.3"
+rand = "0.10.4"
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls", "with-json", "schema-sync", "entity-registry"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "net", "signal", "time", "fs"] }
+tokio-util = "0.7"
+tower-http = { version = "0.7.1", features = ["fs"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.29.2", features = ["v4", "serde"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }

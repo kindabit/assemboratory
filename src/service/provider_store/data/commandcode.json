@@ -1,0 +1,58 @@
+{
+    "id": "commandcode",
+    "name": "Command Code",
+    "models": [
+        {
+            "id": "deepseek/deepseek-v4.1-flash",
+            "name": "CommandCode DeepSeek V4.1 Flash",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Off",
+                "Low",
+                "Medium",
+                "High",
+                "Max"
+            ],
+            "input_modalities": ["Text", "Image"],
+            "output_modalities": ["Text"],
+            "manufacturer_tag": "Deepseek",
+            "model_tag": "DeepseekFlash"
+        },
+        {
+            "id": "z-ai/glm-5.3-flash",
+            "name": "CommandCode GLM-5.3 Flash",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Low",
+                "High",
+                "Max"
+            ],
+            "input_modalities": ["Text", "Image"],
+            "output_modalities": ["Text"],
+            "manufacturer_tag": "ZAi",
+            "model_tag": "GlmFlash"
+        },
+        {
+            "id": "inclusionai/ling-3.1-flash",
+            "name": "CommandCode Ling 3.1 Flash",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Low"
+            ],
+            "input_modalities": ["Text"],
+            "output_modalities": ["Text"],
+            "manufacturer_tag": "InclusionAi",
+            "model_tag": "LingFlash"
+        }
+    ],
+    "endpoints": {
+        "OpenAIChatCompletions": "https://api.commandcode.ai/provider/v1/chat/completions"
+    },
+    "provider_tag": "CommandCode"
+}
