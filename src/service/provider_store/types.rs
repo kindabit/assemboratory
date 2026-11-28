@@ -76,7 +76,7 @@ impl Preset {
 }
 
 /// 模型能够接受的输入模态和模型的输出模态
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub enum Modality {
     Text,
     Image,
@@ -105,7 +105,7 @@ impl Modality {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Model {
     id: String,
     name: String,

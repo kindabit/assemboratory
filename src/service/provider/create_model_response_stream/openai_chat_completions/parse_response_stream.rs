@@ -1,0 +1,243 @@
+use std::time::Duration;
+
+use futures_util::{StreamExt, TryStreamExt};
+use serde::Deserialize;
+
+use crate::{service::{provider::ModelResponseStream, provider_store::types::Model}, types::{AbstractCotMessage, AbstractOutputMessage, ModelResponseDelta, ModelResponseUsage, NetworkParameter}};
+
+use super::{
+    super::sse_decoder::{SseDecoder, SseEvent},
+    super::{CreateStreamRequestError, read_response_body},
+    parse_response::{RawUsage, parse_cache_usage, parse_finish_reason},
+};
+
+struct ResponseStreamState<S> {
+    byte_stream: S,
+    decoder: SseDecoder,
+    model: Model,
+    url: String,
+    first_token_timeout: Duration,
+    sse_timeout: Duration,
+    waiting_for_first_chunk: bool,
+    finished: bool,
+}
+
+/// 将 Chat Completions HTTP 响应转换为统一增量响应流
+pub(super) async fn parse_response_stream(
+    model: &Model,
+    reqwest_response: reqwest::Response,
+    network_parameter: &NetworkParameter,
+) -> Result<ModelResponseStream, CreateStreamRequestError> {
+    let url = reqwest_response.url().to_string();
+    let status = reqwest_response.status();
+    let first_token_timeout =
+        Duration::from_millis(network_parameter.streaming_first_token_timeout);
+    if !status.is_success() {
+        let body = read_response_body(reqwest_response, Some(first_token_timeout)).await?;
+        return Err(
+            CreateStreamRequestError::HttpStatusError {
+                status_code: status.as_u16(),
+                body: String::from_utf8_lossy(&body).into_owned(),
+            },
+        );
+    }
+
+    let state = ResponseStreamState {
+        byte_stream: reqwest_response.bytes_stream(),
+        decoder: SseDecoder::new(),
+        model: model.clone(),
+        url,
+        first_token_timeout,
+        sse_timeout: Duration::from_millis(network_parameter.streaming_sse_timeout),
+        waiting_for_first_chunk: true,
+        finished: false,
+    };
+
+    // 每个 HTTP 分块可能解出零个或多个 SSE 事件，因此先产生增量批次，再展开为单增量流。
+    // 每次等待字节都重新应用当前阶段的超时，但响应流整体没有总时限。
+    let chunks = futures_util::stream::try_unfold(state, |mut state| async move {
+        if state.finished {
+            return Ok(None);
+        }
+
+        let timeout = if state.waiting_for_first_chunk {
+            state.first_token_timeout
+        } else {
+            state.sse_timeout
+        };
+        let next_chunk = tokio::time::timeout(timeout, state.byte_stream.next())
+            .await
+            .map_err(|_| CreateStreamRequestError::RequestTimeout)?;
+
+        match next_chunk {
+            Some(Ok(chunk)) => {
+                if !chunk.is_empty() {
+                    state.waiting_for_first_chunk = false;
+                }
+                let events = state.decoder.push(&chunk).map_err(invalid_sse_utf8)?;
+                let mut deltas = Vec::new();
+                state.finished = append_event_deltas(&state.model, events, &mut deltas)?;
+                Ok(Some((deltas, state)))
+            }
+            Some(Err(error)) => Err(if error.is_timeout() {
+                CreateStreamRequestError::RequestTimeout
+            } else {
+                CreateStreamRequestError::ConnectionError {
+                    url: state.url.clone(),
+                }
+            }),
+            None => {
+                state.finished = true;
+                let events = std::mem::take(&mut state.decoder)
+                    .finish()
+                    .map_err(invalid_sse_utf8)?;
+                let mut deltas = Vec::new();
+                append_event_deltas(&state.model, events, &mut deltas)?;
+                Ok(Some((deltas, state)))
+            }
+        }
+    });
+
+    let response_stream = chunks
+        .map_ok(|deltas| {
+            futures_util::stream::iter(
+                deltas
+                    .into_iter()
+                    .map(Ok::<ModelResponseDelta, CreateStreamRequestError>),
+            )
+        })
+        .try_flatten();
+
+    Ok(Box::pin(response_stream))
+}
+
+/// 将一批 SSE 事件解析并追加到统一增量列表
+fn append_event_deltas(
+    model: &Model,
+    events: Vec<SseEvent>,
+    deltas: &mut Vec<ModelResponseDelta>,
+) -> Result<bool, CreateStreamRequestError> {
+    for event in events {
+        if event.data == "[DONE]" {
+            return Ok(true);
+        }
+        deltas.extend(parse_response_data(model, &event.data)?);
+    }
+    Ok(false)
+}
+
+/// 将单个 SSE `data` 中的 Chat Completions JSON 响应块转换为统一响应增量
+fn parse_response_data(
+    model: &Model,
+    data: &str,
+) -> Result<Vec<ModelResponseDelta>, CreateStreamRequestError> {
+    let completion: RawStreamCompletion = serde_json::from_str(data).map_err(|error| {
+        CreateStreamRequestError::InvalidResponse {
+            message: format!("failed to decode chat completion chunk: {error}"),
+        }
+    })?;
+    let mut deltas = Vec::new();
+
+    if let Some(choice) = completion.choices.into_iter().next() {
+        let delta = choice.delta;
+        if let Some(text) = delta.reasoning_content {
+            deltas.push(ModelResponseDelta::Cot(AbstractCotMessage { text }));
+        }
+        if let Some(text) = delta.content {
+            deltas.push(ModelResponseDelta::Output(AbstractOutputMessage { text }));
+        }
+
+        for tool_call in delta.tool_calls.unwrap_or_default() {
+            if let Some(kind) = tool_call.kind
+                && kind != "function"
+            {
+                return Err(
+                    CreateStreamRequestError::InvalidResponse {
+                        message: format!("unsupported tool call type: {kind}"),
+                    },
+                );
+            }
+
+            if let Some(text) = tool_call.id {
+                deltas.push(ModelResponseDelta::ToolCallId {
+                    index: tool_call.index,
+                    text,
+                });
+            }
+            if let Some(text) = tool_call.function.name {
+                deltas.push(ModelResponseDelta::ToolCallName {
+                    index: tool_call.index,
+                    text,
+                });
+            }
+            if let Some(text) = tool_call.function.arguments {
+                deltas.push(ModelResponseDelta::ToolCallArguments {
+                    index: tool_call.index,
+                    text,
+                });
+            }
+        }
+
+        if let Some(reason) = choice.finish_reason {
+            deltas.push(ModelResponseDelta::Finish(parse_finish_reason(&reason)?));
+        }
+    }
+
+    if let Some(usage) = completion.usage {
+        let (cache_hit_tokens, cache_miss_tokens) = parse_cache_usage(model, &usage)?;
+        deltas.push(ModelResponseDelta::Usage(ModelResponseUsage {
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            cache_hit_tokens,
+            cache_miss_tokens,
+        }));
+    }
+
+    Ok(deltas)
+}
+
+/// 将 SSE 解码器的 UTF-8 错误转换为统一响应错误
+fn invalid_sse_utf8(
+    error: std::string::FromUtf8Error,
+) -> CreateStreamRequestError {
+    CreateStreamRequestError::InvalidResponse {
+        message: format!("SSE stream is not valid UTF-8: {error}"),
+    }
+}
+
+#[derive(Deserialize)]
+struct RawStreamCompletion {
+    #[serde(default)]
+    choices: Vec<RawStreamChoice>,
+    usage: Option<RawUsage>,
+}
+
+#[derive(Deserialize)]
+struct RawStreamChoice {
+    #[serde(default)]
+    delta: RawStreamDelta,
+    finish_reason: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RawStreamDelta {
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<RawStreamToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct RawStreamToolCall {
+    index: i64,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    function: RawStreamFunctionCall,
+}
+
+#[derive(Default, Deserialize)]
+struct RawStreamFunctionCall {
+    name: Option<String>,
+    arguments: Option<String>,
+}
