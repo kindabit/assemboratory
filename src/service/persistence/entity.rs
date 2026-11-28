@@ -23,8 +23,7 @@ pub mod agent {
         /// 归档 Agent 保留只读历史，不参与 Actor 恢复或任何写操作。
         #[sea_orm(default_value = false)]
         pub archived: bool,
-        #[sea_orm(default_value = "Running")]
-        pub run_state: String,
+        pub actor_state: String,
         pub error: Option<String>,
         pub created_at: i64,
         #[sea_orm(has_many)]

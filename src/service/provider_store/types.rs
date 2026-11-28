@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Deserialize)]
 pub enum ProviderTag {
@@ -22,7 +22,7 @@ pub enum ModelTag {
 }
 
 /// 推理请求的整体格式，如 OpenAI Chat Completions 、 OpenAI Responses 和 Anthropic Messages
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Format {
     OpenAIChatCompletions,
 }
@@ -43,7 +43,7 @@ impl Format {
 }
 
 /// 和具体厂商、具体推理服务提供商无关的模型推理预设
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Preset {
     Off,
     Low,

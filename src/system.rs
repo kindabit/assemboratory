@@ -1,4 +1,5 @@
 pub mod agent_preset;
+pub mod agent;
 
 use thiserror::Error;
 use tokio::sync::Mutex;
