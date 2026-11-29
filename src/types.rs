@@ -1,5 +1,8 @@
+use std::{collections::HashMap, sync::Arc};
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// 时间单位：毫秒
 #[derive(Serialize, Deserialize)]
@@ -241,4 +244,31 @@ pub struct ModelResponseSnapshot {
     pub tool_calls: Vec<AbstractToolCallMessage>,
     pub finish_reason: Option<ModelResponseFinishReason>,
     pub usage: Option<ModelResponseUsage>,
+}
+
+pub struct LockRegistry {
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl LockRegistry {
+    pub fn new() -> Self {
+        Self {
+            locks: Mutex::new(HashMap::new())
+        }
+    }
+
+    pub async fn lock(&self, key: &str) -> OwnedMutexGuard<()> {
+        let lock = self
+            .locks
+            .lock()
+            .await
+            .entry(key.to_owned())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone();
+        lock.lock_owned().await
+    }
+
+    pub async fn remove(&self, key: &str) {
+        self.locks.lock().await.remove(key);
+    }
 }

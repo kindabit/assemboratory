@@ -6,7 +6,7 @@ use sea_orm::{
 use sha2::Digest;
 use thiserror::Error;
 
-use crate::types::NetworkParameter;
+use crate::{service::persistence::derived::AgentPresetSanitized, types::NetworkParameter};
 use crate::{
     service::{
         persistence::entity,
@@ -16,7 +16,7 @@ use crate::{
         },
         secret_store,
     },
-    system::System,
+    system::{System, SystemLockRequest},
 };
 
 pub struct UpsertAgentPresetParameter {
@@ -29,34 +29,6 @@ pub struct UpsertAgentPresetParameter {
     /// 创建时必须是 Some；更新时 None 表示保留现有 Key。
     pub key: Option<String>,
     pub network_parameter: NetworkParameter,
-}
-
-pub struct AgentPresetSanitized {
-    pub name: String,
-    pub description: String,
-    pub provider_id: String,
-    pub model_id: String,
-    pub format: Format,
-    pub preset: Preset,
-    pub network_parameter: NetworkParameter,
-}
-
-impl From<entity::agent_preset::Model> for AgentPresetSanitized {
-    fn from(model: entity::agent_preset::Model) -> Self {
-        Self {
-            name: model.name,
-            description: model.description,
-            provider_id: model.provider_id,
-            model_id: model.model_id,
-            format: Format::from_string(&model.format)
-                .expect(&format!("invalid format: {}", model.format)),
-            preset: Preset::from_string(&model.preset)
-                .expect(&format!("invalid preset: {}", model.preset)),
-            network_parameter: serde_json::from_value(model.network_parameter.clone()).expect(
-                &format!("invalid network parameter: {}", model.network_parameter),
-            ),
-        }
-    }
 }
 
 impl System {
@@ -77,7 +49,10 @@ impl System {
             parameter.format,
             parameter.preset,
         )?;
-        let _lock = self.secret_store_transaction_lock.lock().await;
+        let _locks = self
+            .locks
+            .acquire_locks([SystemLockRequest::SecretStoreTransaction])
+            .await;
         let UpsertAgentPresetParameter {
             name,
             description,
@@ -193,7 +168,10 @@ impl System {
         &self,
         name: &str,
     ) -> Result<AgentPresetSanitized, DeleteAgentPresetError> {
-        let _lock = self.secret_store_transaction_lock.lock().await;
+        let _locks = self
+            .locks
+            .acquire_locks([SystemLockRequest::SecretStoreTransaction])
+            .await;
         let name = name.to_owned();
         let (model, obsolete_key_ref) = self.persistence.transaction(async |transaction| {
             let model = entity::agent_preset::Entity::find_by_id(name.as_str())

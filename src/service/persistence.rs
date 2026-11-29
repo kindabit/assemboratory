@@ -1,3 +1,6 @@
+pub mod entity;
+pub mod derived;
+
 use std::{str::FromStr, time::Duration};
 
 use sea_orm::{
@@ -5,8 +8,6 @@ use sea_orm::{
     sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use thiserror::Error;
-
-pub mod entity;
 
 #[derive(Clone)]
 pub struct Persistence {
