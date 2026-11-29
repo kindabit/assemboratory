@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod agent_preset;
+pub mod message_agent;
 
 use std::sync::Arc;
 
@@ -18,20 +19,21 @@ use crate::{
     types::LockRegistry,
 };
 
+#[derive(Clone)]
 pub struct System {
     locks: SystemLocks,
 
     persistence: Persistence,
 
-    tool_store: ToolStore,
+    tool_store: Arc<ToolStore>,
 
-    provider_store: ProviderStore,
+    provider_store: Arc<ProviderStore>,
 
-    agent_command_hub: AgentCommandHub,
+    agent_command_hub: Arc<AgentCommandHub>,
 
-    agent_event_hub: AgentEventHub,
+    agent_event_hub: Arc<AgentEventHub>,
 
-    server_event_hub: ServerEventHub,
+    server_event_hub: Arc<ServerEventHub>,
 }
 
 impl System {
@@ -41,11 +43,11 @@ impl System {
             persistence: persistence::create_persistence(database_url)
                 .await
                 .map_err(NewError::FailToCreatePersistenceHandle)?,
-            tool_store: tool_store::create_tool_store(),
-            provider_store: provider_store::create_provider_store(),
-            agent_command_hub: AgentCommandHub::new(),
-            agent_event_hub: AgentEventHub::new(),
-            server_event_hub: ServerEventHub::new(),
+            tool_store: Arc::new(tool_store::create_tool_store()),
+            provider_store: Arc::new(provider_store::create_provider_store()),
+            agent_command_hub: Arc::new(AgentCommandHub::new()),
+            agent_event_hub: Arc::new(AgentEventHub::new()),
+            server_event_hub: Arc::new(ServerEventHub::new()),
         })
     }
 }

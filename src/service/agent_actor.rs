@@ -1,4 +1,7 @@
 use serde::Serialize;
+use thiserror::Error;
+
+use crate::system::System;
 
 #[derive(Serialize)]
 pub enum AgentActorState {
@@ -34,3 +37,10 @@ impl AgentActorState {
         }
     }
 }
+
+pub fn spawn_agent_actor(_system: System, _agent_id: String) -> Result<(), SpawnAgentActorError> {
+    todo!()
+}
+
+#[derive(Error, Debug)]
+pub enum SpawnAgentActorError {}
