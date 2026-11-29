@@ -8,6 +8,7 @@ use tokio::sync::{Mutex, Notify, RwLock};
 
 const COMMAND_QUEUE_CAPACITY: usize = 16;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentCommand {
     Pause,
     Stop,

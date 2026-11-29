@@ -140,6 +140,24 @@ impl StreamRequest {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn stream_request_for_test(
+    receiver: tokio::sync::mpsc::Receiver<ModelResponseDelta>,
+) -> StreamRequest {
+    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|delta| {
+            (
+                Ok::<ModelResponseDelta, CreateStreamRequestError>(delta),
+                receiver,
+            )
+        })
+    });
+    StreamRequest {
+        stream: Box::pin(stream),
+        snapshot: ModelResponseSnapshot::default(),
+    }
+}
+
 pub async fn create_stream_request(parameter: RequestParameterBundle, tool_store: &ToolStore, provider_store: &ProviderStore) -> Result<StreamRequest, CreateStreamRequestError> {
     let (provider, model) = provider_store.validate_quad(
         &parameter.provider_id,

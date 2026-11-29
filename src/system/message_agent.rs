@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::{
     service::{
-        agent_actor::{SpawnAgentActorError, spawn_agent_actor},
+        agent_actor::{AgentActorState, SpawnAgentActorError, spawn_agent_actor},
         agent_event_hub::{AgentEvent, InboxMediaVO, InboxVO, PublishError},
         persistence::entity,
         server_event_hub::ServerEvent,
@@ -86,13 +86,27 @@ impl System {
                 }
 
                 // 只有本次调用将 actor_running 从 false 改为 true 时，才由它负责启动 Actor。
+                // 新 Actor 在 claim 的同一事务中初始化；恢复已有状态时不得覆盖为 Running。
                 let agent = if agent.actor_running {
                     None
                 } else {
+                    let is_new_actor = agent.actor_state == AgentActorState::NoActor.to_string();
+                    let actor_state = if is_new_actor {
+                        AgentActorState::Running.to_string()
+                    } else {
+                        agent.actor_state.clone()
+                    };
+                    let error = if is_new_actor {
+                        None
+                    } else {
+                        agent.error.clone()
+                    };
                     Some(
                         entity::agent::ActiveModel {
                             id: Set(agent.id),
                             actor_running: Set(true),
+                            actor_state: Set(actor_state),
+                            error: Set(error),
                             ..Default::default()
                         }
                         .update(transaction)

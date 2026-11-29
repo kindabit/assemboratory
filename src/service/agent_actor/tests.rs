@@ -1,0 +1,751 @@
+use sea_orm::{
+    ActiveModelTrait,
+    ActiveValue::{NotSet, Set},
+    ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionError,
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    service::{
+        agent_command_hub::AgentCommand,
+        agent_event_hub::AgentEvent,
+        persistence::entity,
+        provider,
+        provider_store::types::{Format, Preset},
+        tool_store::{RawToolResult, ToolStoreExecuteError},
+    },
+    system::System,
+    types::{
+        AbstractCotMessage, AbstractMessage, AbstractMessageType, AbstractOutputMessage,
+        AbstractToolCallMessage, AbstractUserMessage, ModelResponse, ModelResponseDelta,
+        ModelResponseFinishReason, ModelResponseUsage,
+    },
+};
+
+use super::{actor::*, command::*, inference::*, message::*, state::*, tool::*};
+
+fn response(
+    output: &str,
+    cot: &str,
+    tool_calls: Vec<AbstractToolCallMessage>,
+    finish_reason: ModelResponseFinishReason,
+) -> ModelResponse {
+    ModelResponse {
+        output: AbstractOutputMessage {
+            text: output.to_owned(),
+        },
+        cot: AbstractCotMessage {
+            text: cot.to_owned(),
+        },
+        tool_calls,
+        finish_reason,
+        usage: ModelResponseUsage {
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            cache_hit_tokens: None,
+            cache_miss_tokens: None,
+        },
+    }
+}
+
+fn tool_call(id: &str) -> AbstractToolCallMessage {
+    AbstractToolCallMessage {
+        id: id.to_owned(),
+        name: "read_local_text_file".to_owned(),
+        arguments: r#"{"path":"README.md"}"#.to_owned(),
+    }
+}
+
+async fn system_with_agent(agent_id: &str) -> System {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    let agent_id = agent_id.to_owned();
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::ActiveModel {
+                id: Set(agent_id.clone()),
+                name: Set("test agent".to_owned()),
+                provider_id: Set("unused".to_owned()),
+                model_id: Set("unused".to_owned()),
+                format: Set(Format::OpenAIChatCompletions.to_string()),
+                preset: Set(Preset::Off.to_string()),
+                network_parameter: Set(serde_json::json!({
+                    "connection_timeout": 1000,
+                    "streaming_first_token_timeout": 1000,
+                    "streaming_sse_timeout": 1000,
+                    "non_streaming_response_timeout": 1000
+                })),
+                key_ref: Set("unused".to_owned()),
+                actor_running: Set(true),
+                archived: Set(false),
+                actor_state: Set(AgentActorState::Running.to_string()),
+                error: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    system
+        .agent_event_hub()
+        .create_topic(agent_id.as_str())
+        .await
+        .unwrap();
+    system
+        .agent_command_hub()
+        .create_queue(agent_id.as_str())
+        .await
+        .unwrap();
+    system
+}
+
+async fn stored_agent(system: &System, agent_id: &str) -> entity::agent::Model {
+    let agent_id = agent_id.to_owned();
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::Entity::find_by_id(agent_id)
+                .one(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn stored_messages(system: &System, agent_id: &str) -> Vec<entity::agent_message::Model> {
+    let agent_id = agent_id.to_owned();
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::Entity::find()
+                .filter(entity::agent_message::Column::AgentId.eq(agent_id))
+                .order_by_asc(entity::agent_message::Column::Id)
+                .all(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+}
+
+async fn wait_for_actor_state(
+    system: &System,
+    agent_id: &str,
+    expected: AgentActorState,
+) -> entity::agent::Model {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let agent = stored_agent(system, agent_id).await;
+            if agent.actor_state == expected.to_string() {
+                break agent;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+async fn push_command(system: &System, agent_id: &str, command: AgentCommand) {
+    system
+        .agent_command_hub()
+        .push(agent_id, command)
+        .await
+        .unwrap();
+}
+
+fn successful_output_deltas(text: &str) -> Vec<ModelResponseDelta> {
+    vec![
+        ModelResponseDelta::Output(AbstractOutputMessage {
+            text: text.to_owned(),
+        }),
+        ModelResponseDelta::Usage(ModelResponseUsage {
+            prompt_tokens: 1,
+            completion_tokens: 1,
+            cache_hit_tokens: None,
+            cache_miss_tokens: None,
+        }),
+        ModelResponseDelta::Finish(ModelResponseFinishReason::Stop),
+    ]
+}
+
+#[test]
+fn validates_supported_model_response_shapes() {
+    let output = validate_model_response(response(
+        "answer",
+        "reasoning",
+        Vec::new(),
+        ModelResponseFinishReason::Stop,
+    ))
+    .unwrap();
+    assert!(matches!(
+        output.as_slice(),
+        [AbstractMessage::Cot(_), AbstractMessage::Output(_)]
+    ));
+
+    let output = validate_model_response(response(
+        "",
+        "",
+        vec![tool_call("call-1")],
+        ModelResponseFinishReason::ToolCalls,
+    ))
+    .unwrap();
+    assert!(matches!(output.as_slice(), [AbstractMessage::ToolCall(_)]));
+}
+
+#[test]
+fn rejects_invalid_tool_calls_and_finish_reasons() {
+    let mut duplicate_ids = vec![tool_call("same"), tool_call("same")];
+    duplicate_ids[1].name = "another_tool".to_owned();
+    assert!(
+        validate_model_response(response(
+            "",
+            "",
+            duplicate_ids,
+            ModelResponseFinishReason::ToolCalls,
+        ))
+        .is_err()
+    );
+
+    let mut invalid_json = tool_call("call-1");
+    invalid_json.arguments = "not json".to_owned();
+    assert!(
+        validate_model_response(response(
+            "",
+            "",
+            vec![invalid_json],
+            ModelResponseFinishReason::ToolCalls,
+        ))
+        .is_err()
+    );
+
+    assert!(
+        validate_model_response(response(
+            "truncated",
+            "",
+            Vec::new(),
+            ModelResponseFinishReason::Length,
+        ))
+        .is_err()
+    );
+    assert!(
+        validate_model_response(response(
+            "",
+            "reasoning only",
+            Vec::new(),
+            ModelResponseFinishReason::Stop,
+        ))
+        .is_err()
+    );
+}
+
+fn stored_message(
+    id: i64,
+    message_type: AbstractMessageType,
+    call_id: &str,
+) -> entity::agent_message::Model {
+    entity::agent_message::Model {
+        id,
+        agent_id: "agent".to_owned(),
+        message_type: message_type.to_string(),
+        text: None,
+        tool_call_id: Some(call_id.to_owned()),
+        tool_name: None,
+        tool_arguments: None,
+        async_tool_execution_id: None,
+        created_at: id,
+    }
+}
+
+#[test]
+fn selects_tool_calls_in_order_within_the_current_batch() {
+    let messages = vec![
+        stored_message(1, AbstractMessageType::ToolCall, "old"),
+        stored_message(2, AbstractMessageType::ToolResult, "old"),
+        stored_message(3, AbstractMessageType::ToolCall, "new-1"),
+        stored_message(4, AbstractMessageType::ToolCall, "new-2"),
+        stored_message(5, AbstractMessageType::ToolResult, "new-1"),
+    ];
+    let next = next_tool_call(&messages).unwrap().unwrap();
+    assert_eq!(next.id, 4);
+
+    let mut complete = messages;
+    complete.push(stored_message(6, AbstractMessageType::ToolResult, "new-2"));
+    assert!(next_tool_call(&complete).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn actor_without_work_releases_the_agent() {
+    let system = system_with_agent("idle").await;
+    run_agent_actor(system.clone(), "idle".to_owned())
+        .await
+        .unwrap();
+
+    let agent = stored_agent(&system, "idle").await;
+    assert!(!agent.actor_running);
+    assert_eq!(agent.actor_state, AgentActorState::NoActor.to_string());
+    assert_eq!(agent.error, None);
+}
+
+#[tokio::test]
+async fn moves_an_inbox_batch_and_its_media_atomically() {
+    let system = system_with_agent("inbox").await;
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            let specifications = [
+                (AbstractMessageType::User, "user-1"),
+                (AbstractMessageType::System, "system-1"),
+                (AbstractMessageType::User, "user-2"),
+                (AbstractMessageType::System, "system-2"),
+            ];
+            let mut first_user_id = None;
+            for (created_at, (message_type, text)) in specifications.into_iter().enumerate() {
+                let inbox = entity::agent_inbox::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set("inbox".to_owned()),
+                    message_type: Set(message_type.to_string()),
+                    text: Set(Some(text.to_owned())),
+                    created_at: Set(created_at as i64),
+                }
+                .insert(transaction)
+                .await?;
+                if message_type == AbstractMessageType::User && first_user_id.is_none() {
+                    first_user_id = Some(inbox.id);
+                }
+            }
+            entity::agent_inbox_media::ActiveModel {
+                id: Set("media".to_owned()),
+                inbox_id: Set(first_user_id.unwrap()),
+                position: Set(0),
+                mime: Set("image/webp".to_owned()),
+                blob: Set(vec![1, 2, 3]),
+                preview_blob: Set(Some(vec![4, 5, 6])),
+            }
+            .insert(transaction)
+            .await?;
+            Ok(())
+        })
+        .await
+        .map_err(|error| match error {
+            TransactionError::Connection(error) | TransactionError::Transaction(error) => error,
+        })
+        .unwrap();
+
+    assert!(move_inbox_if_user_exists(&system, "inbox").await.unwrap());
+    let messages = stored_messages(&system, "inbox").await;
+    let summary: Vec<_> = messages
+        .iter()
+        .map(|message| {
+            (
+                message_type(message).unwrap().to_string(),
+                message.text.clone().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("System".to_owned(), "system-1".to_owned()),
+            ("System".to_owned(), "system-2".to_owned()),
+            ("User".to_owned(), "user-1".to_owned()),
+            ("User".to_owned(), "user-2".to_owned()),
+        ]
+    );
+
+    let user_message_id = messages[2].id;
+    let (remaining_inbox, media) = system
+        .persistence()
+        .transaction(async |transaction| {
+            let remaining_inbox = entity::agent_inbox::Entity::find().all(transaction).await?;
+            let media = entity::agent_message_media::Entity::find()
+                .filter(entity::agent_message_media::Column::MessageId.eq(user_message_id))
+                .all(transaction)
+                .await?;
+            Ok((remaining_inbox, media))
+        })
+        .await
+        .map_err(|error| match error {
+            TransactionError::Connection(error) | TransactionError::Transaction(error) => error,
+        })
+        .unwrap();
+    assert!(remaining_inbox.is_empty());
+    assert_eq!(media.len(), 1);
+    assert_eq!(media[0].blob, vec![1, 2, 3]);
+    assert_eq!(media[0].preview_blob, Some(vec![4, 5, 6]));
+}
+
+#[tokio::test]
+async fn claims_and_executes_a_tool_before_storing_its_result() {
+    use std::io::Write as _;
+
+    let system = system_with_agent("tool").await;
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(file, "hello from tool").unwrap();
+    let arguments = serde_json::json!({
+        "path": file.path().to_string_lossy()
+    })
+    .to_string();
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("tool".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("call-1".to_owned())),
+                tool_name: Set(Some("read_local_text_file".to_owned())),
+                tool_arguments: Set(Some(arguments)),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+
+    let command_queue = actor_command_queue(&system, "tool").await.unwrap();
+    execute_tool_call(&system, "tool", &command_queue, tool_call.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let messages = stored_messages(&system, "tool").await;
+    assert_eq!(messages.len(), 2);
+    assert!(matches!(
+        message_type(&messages[1]),
+        Some(AbstractMessageType::ToolResult)
+    ));
+    assert_eq!(messages[1].tool_call_id.as_deref(), Some("call-1"));
+    assert!(
+        messages[1]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("hello from tool")
+    );
+    assert!(matches!(
+        claim_tool_execution(&system, "tool", tool_call.id)
+            .await
+            .unwrap(),
+        ToolExecutionClaim::AlreadyExists
+    ));
+}
+
+#[tokio::test]
+async fn message_agent_spawns_actor_and_releases_it_after_request_failure() {
+    let system = system_with_agent("message").await;
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::ActiveModel {
+                id: Set("message".to_owned()),
+                actor_running: Set(false),
+                actor_state: Set(AgentActorState::NoActor.to_string()),
+                ..Default::default()
+            }
+            .update(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let mut agent_events = system.agent_event_hub().subscribe("message").await.unwrap();
+
+    system
+        .message_agent(
+            "message",
+            AbstractUserMessage {
+                text: "hello".to_owned(),
+                media_list: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let terminal_agent = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let agent = stored_agent(&system, "message").await;
+            if !agent.actor_running {
+                break agent;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(terminal_agent.error.unwrap().contains("unknown provider"));
+
+    let messages = stored_messages(&system, "message").await;
+    assert_eq!(messages.len(), 1);
+    assert!(matches!(
+        message_type(&messages[0]),
+        Some(AbstractMessageType::User)
+    ));
+
+    let mut inference_started = false;
+    let mut inference_finished = false;
+    let mut inbox_removed = false;
+    let mut message_appended = false;
+    while let Ok(event) = agent_events.try_recv() {
+        match event {
+            AgentEvent::InferenceStarted => inference_started = true,
+            AgentEvent::InferenceFinished => inference_finished = true,
+            AgentEvent::InboxRemoved { .. } => inbox_removed = true,
+            AgentEvent::MessageAppended { .. } => message_appended = true,
+            _ => {}
+        }
+    }
+    assert!(inbox_removed);
+    assert!(message_appended);
+    assert!(inference_started);
+    assert!(inference_finished);
+}
+
+#[test]
+fn operation_commands_can_pause_resume_and_stop() {
+    assert_eq!(
+        reduce_operation_command(AgentActorState::Running, AgentCommand::Pause),
+        OperationCommandAction::Continue(AgentActorState::Pausing)
+    );
+    assert_eq!(
+        reduce_operation_command(AgentActorState::Pausing, AgentCommand::Resume),
+        OperationCommandAction::Continue(AgentActorState::Running)
+    );
+    assert_eq!(
+        reduce_operation_command(AgentActorState::Running, AgentCommand::Stop),
+        OperationCommandAction::Stop
+    );
+    assert_eq!(
+        reduce_operation_command(AgentActorState::Pausing, AgentCommand::Stop),
+        OperationCommandAction::Stop
+    );
+}
+
+#[tokio::test]
+async fn residual_pause_survives_respawn_and_resume_merges_inbox() {
+    let system = system_with_agent("residual").await;
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::ActiveModel {
+                id: Set("residual".to_owned()),
+                actor_running: Set(false),
+                actor_state: Set(AgentActorState::NoActor.to_string()),
+                ..Default::default()
+            }
+            .update(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    push_command(&system, "residual", AgentCommand::Pause).await;
+
+    system
+        .message_agent(
+            "residual",
+            AbstractUserMessage {
+                text: "wait for resume".to_owned(),
+                media_list: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let paused = wait_for_actor_state(&system, "residual", AgentActorState::Paused).await;
+    assert!(paused.actor_running);
+    assert!(stored_messages(&system, "residual").await.is_empty());
+    let inbox_count = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_inbox::Entity::find()
+                .filter(entity::agent_inbox::Column::AgentId.eq("residual"))
+                .all(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+        .len();
+    assert_eq!(inbox_count, 1);
+
+    push_command(&system, "residual", AgentCommand::Resume).await;
+    let terminal = wait_for_actor_state(&system, "residual", AgentActorState::NoActor).await;
+    assert!(!terminal.actor_running);
+    let messages = stored_messages(&system, "residual").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text.as_deref(), Some("wait for resume"));
+}
+
+#[tokio::test]
+async fn pausing_state_is_preserved_during_recovery() {
+    let system = system_with_agent("recovery").await;
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::ActiveModel {
+                id: Set("recovery".to_owned()),
+                actor_state: Set(AgentActorState::Pausing.to_string()),
+                ..Default::default()
+            }
+            .update(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+
+    spawn_agent_actor(system.clone(), "recovery".to_owned()).unwrap();
+    wait_for_actor_state(&system, "recovery", AgentActorState::Paused).await;
+    push_command(&system, "recovery", AgentCommand::Stop).await;
+    wait_for_actor_state(&system, "recovery", AgentActorState::Stopped).await;
+    push_command(&system, "recovery", AgentCommand::Resume).await;
+    wait_for_actor_state(&system, "recovery", AgentActorState::NoActor).await;
+}
+
+#[tokio::test]
+async fn inference_pause_finishes_output_before_pausing() {
+    let system = system_with_agent("inference-pause").await;
+    let command_queue = actor_command_queue(&system, "inference-pause")
+        .await
+        .unwrap();
+    let (sender, receiver) = tokio::sync::mpsc::channel(4);
+    let request = provider::stream_request_for_test(receiver);
+    let task_system = system.clone();
+    let task = tokio::spawn(async move {
+        drive_inference_request(&task_system, "inference-pause", &command_queue, request).await
+    });
+
+    push_command(&system, "inference-pause", AgentCommand::Pause).await;
+    wait_for_actor_state(&system, "inference-pause", AgentActorState::Pausing).await;
+    for delta in successful_output_deltas("paused answer") {
+        sender.send(delta).await.unwrap();
+    }
+    drop(sender);
+
+    let state = task.await.unwrap().unwrap().unwrap();
+    assert_eq!(state, AgentActorState::Paused);
+    let messages = stored_messages(&system, "inference-pause").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text.as_deref(), Some("paused answer"));
+}
+
+#[tokio::test]
+async fn inference_pause_can_resume_and_upgrade_to_stop() {
+    let system = system_with_agent("inference-resume").await;
+    let command_queue = actor_command_queue(&system, "inference-resume")
+        .await
+        .unwrap();
+    let (sender, receiver) = tokio::sync::mpsc::channel(4);
+    let request = provider::stream_request_for_test(receiver);
+    let task_system = system.clone();
+    let task_queue = command_queue.clone();
+    let task = tokio::spawn(async move {
+        drive_inference_request(&task_system, "inference-resume", &task_queue, request).await
+    });
+    push_command(&system, "inference-resume", AgentCommand::Pause).await;
+    wait_for_actor_state(&system, "inference-resume", AgentActorState::Pausing).await;
+    push_command(&system, "inference-resume", AgentCommand::Resume).await;
+    wait_for_actor_state(&system, "inference-resume", AgentActorState::Running).await;
+    for delta in successful_output_deltas("resumed answer") {
+        sender.send(delta).await.unwrap();
+    }
+    drop(sender);
+    assert_eq!(
+        task.await.unwrap().unwrap().unwrap(),
+        AgentActorState::Running
+    );
+
+    let command_queue = actor_command_queue(&system, "inference-resume")
+        .await
+        .unwrap();
+    let (_sender, receiver) = tokio::sync::mpsc::channel(4);
+    let request = provider::stream_request_for_test(receiver);
+    let task_system = system.clone();
+    let task = tokio::spawn(async move {
+        drive_inference_request(&task_system, "inference-resume", &command_queue, request).await
+    });
+    push_command(&system, "inference-resume", AgentCommand::Pause).await;
+    wait_for_actor_state(&system, "inference-resume", AgentActorState::Pausing).await;
+    push_command(&system, "inference-resume", AgentCommand::Stop).await;
+    assert_eq!(
+        task.await.unwrap().unwrap().unwrap(),
+        AgentActorState::Stopped
+    );
+    assert_eq!(stored_messages(&system, "inference-resume").await.len(), 1);
+}
+
+#[tokio::test]
+async fn tool_pause_can_resume_and_complete_normally() {
+    let system = system_with_agent("tool-resume").await;
+    let command_queue = actor_command_queue(&system, "tool-resume").await.unwrap();
+    let cancellation = CancellationToken::new();
+    let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
+    let tool_future = async move {
+        let result = result_receiver.await.unwrap();
+        Ok::<Option<RawToolResult>, ToolStoreExecuteError>(Some(result))
+    };
+    let task_system = system.clone();
+    let task = tokio::spawn(async move {
+        drive_tool_execution(
+            &task_system,
+            "tool-resume",
+            &command_queue,
+            "call-resume".to_owned(),
+            cancellation,
+            tool_future,
+        )
+        .await
+    });
+
+    push_command(&system, "tool-resume", AgentCommand::Pause).await;
+    wait_for_actor_state(&system, "tool-resume", AgentActorState::Pausing).await;
+    push_command(&system, "tool-resume", AgentCommand::Resume).await;
+    wait_for_actor_state(&system, "tool-resume", AgentActorState::Running).await;
+    assert!(
+        result_sender
+            .send(RawToolResult {
+                text: "actual result".to_owned(),
+                media_list: Vec::new(),
+            })
+            .is_ok()
+    );
+    assert_eq!(task.await.unwrap().unwrap(), AgentActorState::Running);
+    let messages = stored_messages(&system, "tool-resume").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text.as_deref(), Some("actual result"));
+}
+
+#[tokio::test]
+async fn tool_pause_can_upgrade_to_stop_with_one_unknown_result() {
+    let system = system_with_agent("tool-stop").await;
+    let command_queue = actor_command_queue(&system, "tool-stop").await.unwrap();
+    let cancellation = CancellationToken::new();
+    let tool_cancellation = cancellation.clone();
+    let tool_future = async move {
+        tool_cancellation.cancelled().await;
+        Ok::<Option<RawToolResult>, ToolStoreExecuteError>(None)
+    };
+    let task_system = system.clone();
+    let task = tokio::spawn(async move {
+        drive_tool_execution(
+            &task_system,
+            "tool-stop",
+            &command_queue,
+            "call-stop".to_owned(),
+            cancellation,
+            tool_future,
+        )
+        .await
+    });
+
+    push_command(&system, "tool-stop", AgentCommand::Pause).await;
+    wait_for_actor_state(&system, "tool-stop", AgentActorState::Pausing).await;
+    push_command(&system, "tool-stop", AgentCommand::Stop).await;
+    assert_eq!(task.await.unwrap().unwrap(), AgentActorState::Stopped);
+    let messages = stored_messages(&system, "tool-stop").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].tool_call_id.as_deref(), Some("call-stop"));
+    assert_eq!(
+        messages[0].text.as_deref(),
+        Some("工具执行异常，结果未知，副作用未知")
+    );
+}

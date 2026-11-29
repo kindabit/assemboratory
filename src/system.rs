@@ -4,14 +4,16 @@ pub mod message_agent;
 
 use std::sync::Arc;
 
+use sea_orm::{EntityTrait, TransactionError};
 use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::{
     service::{
-        agent_command_hub::AgentCommandHub,
-        agent_event_hub::AgentEventHub,
-        persistence::{self, Persistence},
+        agent_actor::{AgentActorState, SpawnAgentActorError, spawn_agent_actor},
+        agent_command_hub::{AgentCommandHub, CreateQueueError},
+        agent_event_hub::{AgentEventHub, CreateTopicError},
+        persistence::{self, Persistence, entity},
         provider_store::{self, ProviderStore},
         server_event_hub::ServerEventHub,
         tool_store::{self, ToolStore},
@@ -38,7 +40,7 @@ pub struct System {
 
 impl System {
     pub async fn new(database_url: &str) -> Result<Self, NewError> {
-        Ok(Self {
+        let system = Self {
             locks: SystemLocks::new(),
             persistence: persistence::create_persistence(database_url)
                 .await
@@ -48,7 +50,91 @@ impl System {
             agent_command_hub: Arc::new(AgentCommandHub::new()),
             agent_event_hub: Arc::new(AgentEventHub::new()),
             server_event_hub: Arc::new(ServerEventHub::new()),
-        })
+        };
+        let agents = system
+            .persistence
+            .transaction(async |transaction| entity::agent::Entity::find().all(transaction).await)
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) | TransactionError::Transaction(error) => {
+                    NewError::FailToLoadAgents(error)
+                }
+            })?;
+
+        // 在任何 Actor 产生副作用之前，先验证所有持久化状态。
+        for agent in &agents {
+            let state = AgentActorState::from_string(&agent.actor_state).unwrap_or_else(|| {
+                panic!(
+                    "agent {} has invalid actor state {}",
+                    agent.id, agent.actor_state
+                )
+            });
+            assert!(
+                agent.actor_running == (state != AgentActorState::NoActor),
+                "agent {} has inconsistent actor_running={} and actor_state={}",
+                agent.id,
+                agent.actor_running,
+                agent.actor_state
+            );
+            if agent.archived {
+                assert!(
+                    !agent.actor_running && state == AgentActorState::NoActor,
+                    "archived agent {} must have actor_running=false and actor_state=NoActor",
+                    agent.id
+                );
+            }
+        }
+
+        // Hub 在进程重启后是完全易失的；无论 Agent 是否在线都先重建配套设施。
+        for agent in &agents {
+            system
+                .agent_event_hub
+                .create_topic(&agent.id)
+                .await
+                .map_err(NewError::FailToCreateAgentEventTopic)?;
+            system
+                .agent_command_hub
+                .create_queue(&agent.id)
+                .await
+                .map_err(NewError::FailToCreateAgentCommandQueue)?;
+        }
+
+        for agent in agents.into_iter().filter(|agent| {
+            !agent.archived
+                && agent.actor_running
+                && agent.actor_state != AgentActorState::NoActor.to_string()
+        }) {
+            spawn_agent_actor(system.clone(), agent.id).map_err(NewError::FailToSpawnAgentActor)?;
+        }
+        Ok(system)
+    }
+
+    pub fn locks(&self) -> &SystemLocks {
+        &self.locks
+    }
+
+    pub fn persistence(&self) -> &Persistence {
+        &self.persistence
+    }
+
+    pub fn tool_store(&self) -> &ToolStore {
+        &self.tool_store
+    }
+
+    pub fn provider_store(&self) -> &ProviderStore {
+        &self.provider_store
+    }
+
+    pub fn agent_command_hub(&self) -> &AgentCommandHub {
+        &self.agent_command_hub
+    }
+
+    pub fn agent_event_hub(&self) -> &AgentEventHub {
+        &self.agent_event_hub
+    }
+
+    pub fn server_event_hub(&self) -> &ServerEventHub {
+        &self.server_event_hub
     }
 }
 
@@ -145,11 +231,30 @@ pub enum SystemLockRequest {
 pub enum NewError {
     #[error(transparent)]
     FailToCreatePersistenceHandle(persistence::CreateHandleError),
+    #[error(transparent)]
+    FailToLoadAgents(sea_orm::DbErr),
+    #[error(transparent)]
+    FailToCreateAgentEventTopic(CreateTopicError),
+    #[error(transparent)]
+    FailToCreateAgentCommandQueue(CreateQueueError),
+    #[error(transparent)]
+    FailToSpawnAgentActor(SpawnAgentActorError),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SystemLockRequest, SystemLocks};
+    use std::panic::AssertUnwindSafe;
+
+    use futures_util::FutureExt;
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+
+    use super::{System, SystemLockRequest, SystemLocks};
+    use crate::service::{
+        agent_actor::AgentActorState,
+        agent_command_hub::AgentCommand,
+        persistence::entity,
+        provider_store::types::{Format, Preset},
+    };
 
     #[tokio::test]
     async fn system_locks_can_be_acquired_in_a_spawned_task() {
@@ -175,5 +280,139 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    fn database_url(directory: &tempfile::TempDir) -> String {
+        let path = directory
+            .path()
+            .join("system.sqlite")
+            .to_string_lossy()
+            .replace('\\', "/");
+        format!("sqlite://{path}?mode=rwc")
+    }
+
+    async fn insert_agent(
+        system: &System,
+        id: &str,
+        actor_running: bool,
+        actor_state: AgentActorState,
+        archived: bool,
+    ) {
+        let id = id.to_owned();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set(id),
+                    name: Set("test agent".to_owned()),
+                    provider_id: Set("unused".to_owned()),
+                    model_id: Set("unused".to_owned()),
+                    format: Set(Format::OpenAIChatCompletions.to_string()),
+                    preset: Set(Preset::Off.to_string()),
+                    network_parameter: Set(serde_json::json!({
+                        "connection_timeout": 1000,
+                        "streaming_first_token_timeout": 1000,
+                        "streaming_sse_timeout": 1000,
+                        "non_streaming_response_timeout": 1000
+                    })),
+                    key_ref: Set("unused".to_owned()),
+                    actor_running: Set(actor_running),
+                    archived: Set(archived),
+                    actor_state: Set(actor_state.to_string()),
+                    error: Set(None),
+                    created_at: Set(0),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn stored_agent(system: &System, id: &str) -> entity::agent::Model {
+        let id = id.to_owned();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::Entity::find_by_id(id).one(transaction).await
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn wait_for_no_actor(system: &System, id: &str) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let agent = stored_agent(system, id).await;
+                if !agent.actor_running && agent.actor_state == AgentActorState::NoActor.to_string()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn new_restores_facilities_and_recovers_online_agents() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = database_url(&directory);
+        let system = System::new(&url).await.unwrap();
+        insert_agent(&system, "running", true, AgentActorState::Running, false).await;
+        insert_agent(&system, "paused", true, AgentActorState::Paused, false).await;
+        insert_agent(&system, "offline", false, AgentActorState::NoActor, false).await;
+        insert_agent(&system, "archived", false, AgentActorState::NoActor, true).await;
+        drop(system);
+
+        let system = System::new(&url).await.unwrap();
+        for id in ["running", "paused", "offline", "archived"] {
+            assert!(system.agent_event_hub().subscribe(id).await.is_ok());
+            assert!(system.agent_command_hub().queue(id).await.is_some());
+        }
+        wait_for_no_actor(&system, "running").await;
+        assert!(stored_agent(&system, "paused").await.actor_running);
+        assert!(!stored_agent(&system, "offline").await.actor_running);
+        assert!(!stored_agent(&system, "archived").await.actor_running);
+
+        system
+            .agent_command_hub()
+            .push("paused", AgentCommand::Resume)
+            .await
+            .unwrap();
+        wait_for_no_actor(&system, "paused").await;
+    }
+
+    #[tokio::test]
+    async fn new_rejects_inconsistent_state_before_spawning_any_actor() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = database_url(&directory);
+        let system = System::new(&url).await.unwrap();
+        insert_agent(&system, "valid", true, AgentActorState::Running, false).await;
+        insert_agent(&system, "invalid", true, AgentActorState::NoActor, false).await;
+
+        let result = AssertUnwindSafe(System::new(&url)).catch_unwind().await;
+        assert!(result.is_err());
+        let valid = stored_agent(&system, "valid").await;
+        assert!(valid.actor_running);
+        assert_eq!(valid.actor_state, AgentActorState::Running.to_string());
+    }
+
+    #[tokio::test]
+    async fn new_rejects_offline_non_no_actor_and_online_archived_agents() {
+        for (actor_running, actor_state, archived) in [
+            (false, AgentActorState::Paused, false),
+            (true, AgentActorState::Running, true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let url = database_url(&directory);
+            let system = System::new(&url).await.unwrap();
+            insert_agent(&system, "invalid", actor_running, actor_state, archived).await;
+
+            let result = AssertUnwindSafe(System::new(&url)).catch_unwind().await;
+            assert!(result.is_err());
+        }
     }
 }
