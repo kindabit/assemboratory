@@ -1,1 +1,10 @@
-provider 依赖 tool_store
+agent_actor
+启动时自动恢复
+
+# 功能清单
+
+agent_preset 管理 # 已完成
+agent 管理
+    - 创建 agent # 已完成
+    - message_agent ：插入 inbox -> 尝试启动 agent_actor
+        配套： agent_event_hub 、 agent_command_hub 以及相关锁对象

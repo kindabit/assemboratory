@@ -9,7 +9,7 @@ use thiserror::Error;
 use crate::types::NetworkParameter;
 use crate::{
     service::{
-        persistence::{entity, transaction},
+        persistence::entity,
         provider_store::{
             ValidateQuadError,
             types::{Format, Preset},
@@ -109,7 +109,7 @@ impl System {
                 None => NotSet,
             },
         };
-        let (model, obsolete_key_ref) = transaction(&self.persistence, async |transaction| {
+        let (model, obsolete_key_ref) = self.persistence.transaction(async |transaction| {
             let existing_model = entity::agent_preset::Entity::find_by_id(name_for_query)
                 .one(transaction)
                 .await?;
@@ -172,7 +172,7 @@ impl System {
     pub async fn list_agent_presets(
         &self,
     ) -> Result<Vec<AgentPresetSanitized>, ListAgentPresetsError> {
-        let models = transaction(&self.persistence, async |transaction| {
+        let models = self.persistence.transaction(async |transaction| {
             entity::agent_preset::Entity::find().all(transaction).await
         })
         .await
@@ -195,7 +195,7 @@ impl System {
     ) -> Result<AgentPresetSanitized, DeleteAgentPresetError> {
         let _lock = self.secret_store_transaction_lock.lock().await;
         let name = name.to_owned();
-        let (model, obsolete_key_ref) = transaction(&self.persistence, async |transaction| {
+        let (model, obsolete_key_ref) = self.persistence.transaction(async |transaction| {
             let model = entity::agent_preset::Entity::find_by_id(name.as_str())
                 .one(transaction)
                 .await?

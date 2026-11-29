@@ -9,11 +9,22 @@ use thiserror::Error;
 pub mod entity;
 
 #[derive(Clone)]
-pub struct PersistenceHandle {
+pub struct Persistence {
     db: DatabaseConnection,
 }
 
-pub async fn create_handle(database_url: &str) -> Result<PersistenceHandle, CreateHandleError> {
+impl Persistence {
+    pub async fn transaction<F, T, E>(&self, callback: F) -> Result<T, TransactionError<E>>
+    where
+        F: for<'c> AsyncFnOnce(&'c DatabaseTransaction) -> Result<T, E> + Send,
+        T: Send,
+        E: std::fmt::Display + std::fmt::Debug + Send,
+    {
+        self.db.transaction_async(callback).await
+    }
+}
+
+pub async fn create_persistence(database_url: &str) -> Result<Persistence, CreateHandleError> {
     let options = SqliteConnectOptions::from_str(database_url)
         .map_err(CreateHandleError::InvalidDatabaseUrl)?
         .create_if_missing(true)
@@ -33,19 +44,7 @@ pub async fn create_handle(database_url: &str) -> Result<PersistenceHandle, Crea
         .await
         .map_err(CreateHandleError::FailToSyncSchema)?;
 
-    Ok(PersistenceHandle { db })
-}
-
-pub async fn transaction<F, T, E>(
-    handle: &PersistenceHandle,
-    callback: F,
-) -> Result<T, TransactionError<E>>
-where
-    F: for<'c> AsyncFnOnce(&'c DatabaseTransaction) -> Result<T, E> + Send,
-    T: Send,
-    E: std::fmt::Display + std::fmt::Debug + Send,
-{
-    handle.db.transaction_async(callback).await
+    Ok(Persistence { db })
 }
 
 #[derive(Error, Debug)]

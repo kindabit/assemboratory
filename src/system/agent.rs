@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::{
     service::{
-        agent_actor::AgentActorState, persistence::{entity, transaction}, provider_store::types::{Format, Preset},
+        agent_actor::AgentActorState, persistence::entity, provider_store::types::{Format, Preset},
     }, system::System, types::NetworkParameter,
 };
 
@@ -62,7 +62,7 @@ impl System {
         let id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
 
-        let model = transaction(&self.persistence, async |transaction| {
+        let model = self.persistence.transaction(async |transaction| {
             let preset = entity::agent_preset::Entity::find_by_id(agent_preset_name.as_str())
                 .one(transaction)
                 .await?
