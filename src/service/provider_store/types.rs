@@ -2,19 +2,19 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum ProviderTag {
     CommandCode,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum ManufacturerTag {
     Deepseek,
     ZAi,
     InclusionAi,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum ModelTag {
     DeepseekFlash,
     GlmFlash,
@@ -76,7 +76,7 @@ impl Preset {
 }
 
 /// 模型能够接受的输入模态和模型的输出模态
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Modality {
     Text,
     Image,
@@ -105,7 +105,7 @@ impl Modality {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Model {
     id: String,
     name: String,
@@ -155,7 +155,7 @@ impl Model {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Endpoints(HashMap<Format, String>);
 
 impl Endpoints {
@@ -164,7 +164,7 @@ impl Endpoints {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Provider {
     id: String,
     name: String,

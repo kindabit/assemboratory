@@ -5,6 +5,7 @@ pub mod command_agent;
 pub mod listen_agent_event;
 pub mod listen_server_event;
 pub mod blob;
+pub mod provider;
 
 use std::sync::Arc;
 
