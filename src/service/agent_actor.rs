@@ -16,6 +16,8 @@
 //! - delta = 一个 ModelResponseDelta
 //!
 //! 这个循环用伪代码表示如下：
+//!
+//! ```text
 //! match actor_state {
 //!     Running => {
 //!         检查一次命令队列（接住上一次退出时可能漏掉的命令）
@@ -189,6 +191,7 @@
 //!         按照 last_message is None 检查 inbox
 //!     }
 //! }
+//! ```
 //!
 //! 对各类异常情况，我们做如下处理：
 //! 1. 持久化失败： panic -> catch_unwind -> 广播 Shutdown 并记录日志 -> 关闭服务器

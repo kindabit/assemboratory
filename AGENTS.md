@@ -25,6 +25,7 @@ src/
         agent_preset.rs # Agent Preset 的增删改查
         agent.rs # Agent 创建、归档、解除归档和删除
         message_agent.rs # 向 Agent 发送消息与启动 Actor
+        command_agent.rs # 向 Agent 发送命令
     entrance.rs
     lib.rs
     logging.rs

@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod agent_preset;
 pub mod message_agent;
+pub mod command_agent;
 
 use std::sync::Arc;
 
