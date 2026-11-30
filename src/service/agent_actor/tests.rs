@@ -195,6 +195,23 @@ fn validates_supported_model_response_shapes() {
 }
 
 #[test]
+fn accepts_invalid_json_tool_arguments_for_tool_result_conversion() {
+    let mut invalid_json = tool_call("call-1");
+    invalid_json.arguments = "not json".to_owned();
+    let output = validate_model_response(response(
+        "",
+        "",
+        vec![invalid_json],
+        ModelResponseFinishReason::ToolCalls,
+    ))
+    .unwrap();
+    assert!(matches!(
+        output.as_slice(),
+        [AbstractMessage::ToolCall(tool_call)] if tool_call.arguments == "not json"
+    ));
+}
+
+#[test]
 fn rejects_invalid_tool_calls_and_finish_reasons() {
     let mut duplicate_ids = vec![tool_call("same"), tool_call("same")];
     duplicate_ids[1].name = "another_tool".to_owned();
@@ -203,18 +220,6 @@ fn rejects_invalid_tool_calls_and_finish_reasons() {
             "",
             "",
             duplicate_ids,
-            ModelResponseFinishReason::ToolCalls,
-        ))
-        .is_err()
-    );
-
-    let mut invalid_json = tool_call("call-1");
-    invalid_json.arguments = "not json".to_owned();
-    assert!(
-        validate_model_response(response(
-            "",
-            "",
-            vec![invalid_json],
             ModelResponseFinishReason::ToolCalls,
         ))
         .is_err()
@@ -273,6 +278,63 @@ fn selects_tool_calls_in_order_within_the_current_batch() {
     let mut complete = messages;
     complete.push(stored_message(6, AbstractMessageType::ToolResult, "new-2"));
     assert!(next_tool_call(&complete).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
+    let system = system_with_agent("invalid-json").await;
+    let command_queue = actor_command_queue(&system, "invalid-json").await.unwrap();
+    let mut events = system
+        .agent_event_hub()
+        .subscribe("invalid-json")
+        .await
+        .unwrap();
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("invalid-json".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("call-invalid-json".to_owned())),
+                tool_name: Set(Some("read_local_text_file".to_owned())),
+                tool_arguments: Set(Some("not json".to_owned())),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+
+    let state = execute_tool_call(&system, "invalid-json", &command_queue, tool_call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state, AgentActorState::Running);
+
+    let messages = stored_messages(&system, "invalid-json").await;
+    assert_eq!(messages.len(), 2);
+    let result = &messages[1];
+    assert_eq!(
+        result.message_type,
+        AbstractMessageType::ToolResult.to_string()
+    );
+    assert_eq!(result.tool_call_id.as_deref(), Some("call-invalid-json"));
+    assert!(
+        result
+            .text
+            .as_deref()
+            .unwrap()
+            .starts_with("工具参数非法，必须是有效的 JSON：")
+    );
+    let AgentEvent::MessageAppended { message } = events.try_recv().unwrap() else {
+        panic!("expected a message appended event");
+    };
+    assert_eq!(message.id, result.id);
+    assert_eq!(message.tool_call_id.as_deref(), Some("call-invalid-json"));
 }
 
 #[tokio::test]

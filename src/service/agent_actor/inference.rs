@@ -361,11 +361,6 @@ pub(super) fn validate_model_response(
                 "invalid model response: ToolCall at index {index} has an empty name"
             ));
         }
-        serde_json::from_str::<serde_json::Value>(&tool_call.arguments).map_err(|error| {
-            format!(
-                "invalid model response: ToolCall at index {index} has invalid JSON arguments: {error}"
-            )
-        })?;
     }
 
     let mut messages = Vec::with_capacity(tool_calls.len() + 2);

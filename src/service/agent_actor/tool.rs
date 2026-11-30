@@ -173,16 +173,6 @@ pub(super) async fn execute_tool_call(
         Ok(arguments) => arguments,
         Err(error) => return Ok(Err(error)),
     };
-    let parameters = match serde_json::from_str(&arguments) {
-        Ok(parameters) => parameters,
-        Err(error) => {
-            return Ok(Err(format!(
-                "invalid message history: ToolCall {} has invalid JSON arguments: {error}",
-                tool_call.id
-            )));
-        }
-    };
-
     // 认领记录先提交，之后才可以产生工具副作用。
     match claim_tool_execution(system, agent_id, tool_call.id).await? {
         ToolExecutionClaim::AlreadyExists => {
@@ -194,7 +184,7 @@ pub(super) async fn execute_tool_call(
             let tool_future =
                 system
                     .tool_store()
-                    .execute(&tool_name, parameters, cancellation.clone());
+                    .execute(&tool_name, &arguments, cancellation.clone());
             let state = drive_tool_execution(
                 system,
                 agent_id,
