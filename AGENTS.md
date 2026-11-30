@@ -29,6 +29,8 @@ src/
         listen_agent_event.rs # 监听 Agent 事件、获取 Agent 快照与历史
         listen_server_event.rs # 监听服务器事件、获取 Agent 列表
         message_agent.rs # 向 Agent 发送消息与启动 Actor
+        provider.rs # Provider 元数据获取
+        shutdown.rs # 优雅关机（私有方法）
     entrance.rs
     lib.rs
     logging.rs

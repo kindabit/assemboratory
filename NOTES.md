@@ -10,20 +10,18 @@ agent 管理
     - agent 列表、监听服务器事件 # 已完成
 启动时自动恢复 # 已完成
 
-agent 配置能力
+agent 配置能力 # 已完成
+获取 provider 元信息 # 已完成
+非法 ToolCall 参数直接转换成 ToolResult 返回给模型 # 已完成
+工具 panic 局部隔离 # 已完成
+System 缺少 shutdown 能力 # 已完成
+删除 AgentList 事件 # 已完成
+
 网络错误或模型输出异常时的重试机制
-获取 provider 元信息
-非法 ToolCall 参数直接转换成 ToolResult 返回给模型
 在 http 层，接口调用应该在独立 tokio 任务中进行，并且应该实现通用的请求去重机制
 考虑在推理请求的连接建立阶段相应 Pause 或 Stop 命令
 
 Agent Actor 的部分错误需要写入 error 字段并发布 AgentUpdate 事件，启动 Agent Actor 时需要清空 error 字段并发布 AgentUpdate 事件。
-
-工具 panic 局部隔离
-
-System 缺少 shutdown 能力
-
-删除 AgentList 事件
 
 缺少校验：
 - Agent／Preset 名称非空及 trim
