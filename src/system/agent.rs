@@ -26,7 +26,7 @@ use crate::{
         secret_store,
         server_event_hub::ServerEvent,
     },
-    system::{System, SystemLockRequest},
+    system::{System, SystemLockRequest, SystemShuttingDown},
     types::NetworkParameter,
 };
 
@@ -48,6 +48,7 @@ impl System {
         agent_name: &str,
         agent_preset_name: &str,
     ) -> Result<AgentSanitized, CreateAgentError> {
+        self.shutdown_guard()?;
         // 与 Preset 删除互斥，避免预设的 Key 在 Agent 写入前被删除。
         // 同时保证服务器事件的发布顺序与相关数据库事务的提交顺序一致。
         let _locks = self
@@ -112,6 +113,7 @@ impl System {
     ///
     /// 被归档 Agent 必须 actor_running=false 并且 actor_state=NoActor
     pub async fn archive_agent(&self, agent_id: &str) -> Result<AgentSanitized, ArchiveAgentError> {
+        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([
@@ -173,6 +175,7 @@ impl System {
         &self,
         agent_id: &str,
     ) -> Result<AgentSanitized, UnarchiveAgentError> {
+        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([
@@ -231,6 +234,7 @@ impl System {
     ///
     /// 被删除的 Agent 必须已归档，删除 Agent 的同时删除连带历史消息并在 key 无人使用时从操作系统 keyring 中删除该 key
     pub async fn delete_agent(&self, agent_id: &str) -> Result<AgentSanitized, DeleteAgentError> {
+        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([
@@ -372,6 +376,7 @@ impl System {
         agent_id: &str,
         parameter: ConfigAgentParameter,
     ) -> Result<AgentSanitized, ConfigAgentError> {
+        self.shutdown_guard()?;
         self.provider_store.validate_quad(
             &parameter.provider_id,
             &parameter.model_id,
@@ -494,6 +499,8 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum CreateAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent preset {name} does not exist")]
     AgentPresetNotFound { name: String },
     #[error(transparent)]
@@ -506,6 +513,8 @@ pub enum CreateAgentError {
 
 #[derive(Error, Debug)]
 pub enum ArchiveAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is archived")]
@@ -518,6 +527,8 @@ pub enum ArchiveAgentError {
 
 #[derive(Error, Debug)]
 pub enum UnarchiveAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is not archived")]
@@ -530,6 +541,8 @@ pub enum UnarchiveAgentError {
 
 #[derive(Error, Debug)]
 pub enum DeleteAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is not archived")]
@@ -542,6 +555,8 @@ pub enum DeleteAgentError {
 
 #[derive(Error, Debug)]
 pub enum ConfigAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error(transparent)]
     InvalidProviderQuad(#[from] ValidateQuadError),
     #[error("agent {agent_id} does not exist")]

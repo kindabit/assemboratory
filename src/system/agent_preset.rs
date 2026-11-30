@@ -16,7 +16,7 @@ use crate::{
         },
         secret_store,
     },
-    system::{System, SystemLockRequest},
+    system::{System, SystemLockRequest, SystemShuttingDown},
 };
 
 pub struct UpsertAgentPresetParameter {
@@ -43,6 +43,7 @@ impl System {
         &self,
         parameter: UpsertAgentPresetParameter,
     ) -> Result<AgentPresetSanitized, UpsertAgentPresetError> {
+        self.shutdown_guard()?;
         self.provider_store.validate_quad(
             &parameter.provider_id,
             &parameter.model_id,
@@ -151,6 +152,7 @@ impl System {
     pub async fn list_agent_presets(
         &self,
     ) -> Result<Vec<AgentPresetSanitized>, ListAgentPresetsError> {
+        self.shutdown_guard()?;
         let models = self
             .persistence
             .transaction(async |transaction| {
@@ -174,6 +176,7 @@ impl System {
         &self,
         name: &str,
     ) -> Result<AgentPresetSanitized, DeleteAgentPresetError> {
+        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([SystemLockRequest::SecretStoreTransaction])
@@ -226,6 +229,8 @@ impl System {
 #[derive(Error, Debug)]
 pub enum UpsertAgentPresetError {
     #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
+    #[error(transparent)]
     InvalidProviderQuad(#[from] ValidateQuadError),
     #[error("key is required when creating an agent preset")]
     MissingKey,
@@ -242,11 +247,15 @@ pub enum UpsertAgentPresetError {
 #[derive(Error, Debug)]
 pub enum ListAgentPresetsError {
     #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
+    #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
 }
 
 #[derive(Error, Debug)]
 pub enum DeleteAgentPresetError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent preset {name} does not exist")]
     NotFound { name: String },
     #[error(transparent)]

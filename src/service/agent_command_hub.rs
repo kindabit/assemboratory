@@ -52,6 +52,13 @@ impl AgentCommandHub {
         }
     }
 
+    pub async fn clear_all(&self) {
+        let agent_ids: Vec<_> = self.queues.read().await.keys().cloned().collect();
+        for agent_id in agent_ids {
+            self.clear_queue(&agent_id).await;
+        }
+    }
+
     pub async fn push(&self, agent_id: &str, command: AgentCommand) -> Result<(), PushError> {
         let queue = self
             .queue(agent_id)

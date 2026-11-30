@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use sea_orm::{EntityTrait, TransactionError};
 use thiserror::Error;
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
 use crate::{
     service::{
@@ -20,7 +20,7 @@ use crate::{
         agent_event_hub::{AgentEventHub, CreateTopicError},
         persistence::{self, Persistence, entity},
         provider_store::{self, ProviderStore},
-        server_event_hub::ServerEventHub,
+        server_event_hub::{ServerEvent, ServerEventHub},
         tool_store::{self, ToolStore},
     },
     types::LockRegistry,
@@ -41,6 +41,15 @@ pub struct System {
     agent_event_hub: Arc<AgentEventHub>,
 
     server_event_hub: Arc<ServerEventHub>,
+
+    /// 写锁覆盖整个清理过程，内部状态记录清理是否已经完成。
+    shutdown_state: Arc<RwLock<ShutdownState>>,
+}
+
+enum ShutdownState {
+    Running,
+    ShuttingDown,
+    Complete,
 }
 
 impl System {
@@ -55,6 +64,7 @@ impl System {
             agent_command_hub: Arc::new(AgentCommandHub::new()),
             agent_event_hub: Arc::new(AgentEventHub::new()),
             server_event_hub: Arc::new(ServerEventHub::new()),
+            shutdown_state: Arc::new(RwLock::new(ShutdownState::Running)),
         };
         let agents = system
             .persistence
@@ -114,32 +124,68 @@ impl System {
         Ok(system)
     }
 
-    pub fn locks(&self) -> &SystemLocks {
+    pub(crate) fn locks(&self) -> &SystemLocks {
         &self.locks
     }
 
-    pub fn persistence(&self) -> &Persistence {
+    pub(crate) fn persistence(&self) -> &Persistence {
         &self.persistence
     }
 
-    pub fn tool_store(&self) -> &ToolStore {
+    pub(crate) fn tool_store(&self) -> &ToolStore {
         &self.tool_store
     }
 
-    pub fn provider_store(&self) -> &ProviderStore {
+    pub(crate) fn provider_store(&self) -> &ProviderStore {
         &self.provider_store
     }
 
-    pub fn agent_command_hub(&self) -> &AgentCommandHub {
+    pub(crate) fn agent_command_hub(&self) -> &AgentCommandHub {
         &self.agent_command_hub
     }
 
-    pub fn agent_event_hub(&self) -> &AgentEventHub {
+    pub(crate) fn agent_event_hub(&self) -> &AgentEventHub {
         &self.agent_event_hub
     }
 
-    pub fn server_event_hub(&self) -> &ServerEventHub {
+    pub(crate) fn server_event_hub(&self) -> &ServerEventHub {
         &self.server_event_hub
+    }
+
+    fn shutdown_guard(&self) -> Result<(), SystemShuttingDown> {
+        let Ok(state) = self.shutdown_state.try_read() else {
+            return Err(SystemShuttingDown);
+        };
+        if matches!(*state, ShutdownState::Running) {
+            Ok(())
+        } else {
+            Err(SystemShuttingDown)
+        }
+    }
+
+    /// 清理系统资源、广播关机事件，然后不依赖入口直接终止进程。
+    ///
+    /// 并发调用会等待同一次清理完成。
+    pub(crate) async fn shutdown(&self) -> ! {
+        let mut state = self.shutdown_state.write().await;
+        if !matches!(*state, ShutdownState::Complete) {
+            *state = ShutdownState::ShuttingDown;
+
+            self.agent_command_hub.clear_all().await;
+            self.agent_event_hub.close_all().await;
+            if let Err(error) = self.persistence.close().await {
+                tracing::error!(error = %error, "failed to close database during shutdown");
+            }
+
+            // 外部监听者收到 Shutdown 后可能立即停止运行时，因此先完成资源清理。
+            let _locks = self
+                .locks
+                .acquire_locks([SystemLockRequest::ServerEventHub])
+                .await;
+            self.server_event_hub.publish(ServerEvent::Shutdown);
+            *state = ShutdownState::Complete;
+        }
+        std::process::exit(1);
     }
 }
 
@@ -239,6 +285,10 @@ pub enum SystemLockRequest {
     ServerEventHub,
 }
 
+#[derive(Clone, Copy, Error, Debug)]
+#[error("system is shutting down")]
+pub struct SystemShuttingDown;
+
 #[derive(Error, Debug)]
 pub enum NewError {
     #[error(transparent)]
@@ -259,13 +309,20 @@ mod tests {
 
     use futures_util::FutureExt;
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+    use tokio::sync::broadcast::error::TryRecvError;
 
-    use super::{System, SystemLockRequest, SystemLocks};
-    use crate::service::{
-        agent_actor::AgentActorState,
-        agent_command_hub::AgentCommand,
-        persistence::entity,
-        provider_store::types::{Format, Preset},
+    use super::{
+        ShutdownState, System, SystemLockRequest, SystemLocks, agent::ConfigAgentParameter,
+        agent_preset::UpsertAgentPresetParameter,
+    };
+    use crate::{
+        service::{
+            agent_actor::AgentActorState,
+            agent_command_hub::AgentCommand,
+            persistence::entity,
+            provider_store::types::{Format, Preset},
+        },
+        types::{AbstractUserMessage, NetworkParameter},
     };
 
     #[tokio::test]
@@ -366,6 +423,161 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_closes_agent_topics_and_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let url = database_url(&directory);
+        let system = System::new(&url).await.unwrap();
+        insert_agent(&system, "offline", false, AgentActorState::NoActor, false).await;
+        system
+            .agent_event_hub()
+            .create_topic("offline")
+            .await
+            .unwrap();
+        let mut agent_events = system.agent_event_hub().subscribe("offline").await.unwrap();
+        let shutdown_lock = system
+            .locks()
+            .acquire_locks([SystemLockRequest::ServerEventHub])
+            .await;
+        let shutdown_task = tokio::spawn({
+            let system = system.clone();
+            async move { system.shutdown().await }
+        });
+
+        // 等数据库关闭；测试持有的服务器事件锁会阻止 shutdown 广播并退出进程。
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let result = system
+                    .persistence()
+                    .transaction(async |_| Ok::<(), sea_orm::DbErr>(()))
+                    .await;
+                if result.is_err() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(system.agent_event_hub().subscribe("offline").await.is_err());
+        assert!(matches!(agent_events.try_recv(), Err(TryRecvError::Closed)));
+        assert!(system.list_agents().await.is_err());
+        assert!(!shutdown_task.is_finished());
+        shutdown_task.abort();
+        assert!(shutdown_task.await.unwrap_err().is_cancelled());
+        drop(shutdown_lock);
+
+        // 重新打开数据库，确认关闭前提交的数据仍然可读。
+        let reopened = System::new(&url).await.unwrap();
+        let agents = reopened.list_agents().await.unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].id, "offline");
+    }
+
+    #[tokio::test]
+    async fn all_public_interfaces_reject_calls_after_shutdown_starts() {
+        fn assert_shutting_down<T, E: std::fmt::Display>(result: Result<T, E>) {
+            let Err(error) = result else {
+                panic!("public interface unexpectedly succeeded during shutdown");
+            };
+            assert_eq!(error.to_string(), "system is shutting down");
+        }
+
+        let system = System::new("sqlite::memory:").await.unwrap();
+        let read_guard = system.shutdown_state.read().await;
+        assert!(system.list_available_providers().is_ok());
+        drop(read_guard);
+
+        let shutdown_lock = system
+            .locks()
+            .acquire_locks([SystemLockRequest::ServerEventHub])
+            .await;
+        let shutdown_task = tokio::spawn({
+            let system = system.clone();
+            async move { system.shutdown().await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while system
+                .shutdown_state
+                .try_read()
+                .is_ok_and(|state| matches!(*state, ShutdownState::Running))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let network_parameter = || NetworkParameter {
+            connection_timeout: 1000,
+            streaming_first_token_timeout: 1000,
+            streaming_sse_timeout: 1000,
+            non_streaming_response_timeout: 1000,
+        };
+
+        assert_shutting_down(system.list_available_providers());
+        assert_shutting_down(
+            system
+                .upsert_agent_preset(UpsertAgentPresetParameter {
+                    name: "preset".to_owned(),
+                    description: String::new(),
+                    provider_id: "provider".to_owned(),
+                    model_id: "model".to_owned(),
+                    format: Format::OpenAIChatCompletions,
+                    preset: Preset::Off,
+                    key: None,
+                    network_parameter: network_parameter(),
+                })
+                .await,
+        );
+        assert_shutting_down(system.list_agent_presets().await);
+        assert_shutting_down(system.delete_agent_preset("preset").await);
+        assert_shutting_down(system.create_agent("agent", "preset").await);
+        assert_shutting_down(system.archive_agent("agent").await);
+        assert_shutting_down(system.unarchive_agent("agent").await);
+        assert_shutting_down(system.delete_agent("agent").await);
+        assert_shutting_down(
+            system
+                .config_agent(
+                    "agent",
+                    ConfigAgentParameter {
+                        provider_id: "provider".to_owned(),
+                        model_id: "model".to_owned(),
+                        format: Format::OpenAIChatCompletions,
+                        preset: Preset::Off,
+                        key: None,
+                        network_parameter: network_parameter(),
+                    },
+                )
+                .await,
+        );
+        assert_shutting_down(
+            system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: "message".to_owned(),
+                        media_list: Vec::new(),
+                    },
+                    Vec::new(),
+                )
+                .await,
+        );
+        assert_shutting_down(system.command_agent("agent", AgentCommand::Stop).await);
+        assert_shutting_down(system.listen_agent_event("agent").await);
+        assert_shutting_down(system.get_agent_snapshot("agent").await);
+        assert_shutting_down(system.get_agent_history("agent", 0).await);
+        assert_shutting_down(system.listen_server_event().await);
+        assert_shutting_down(system.list_agents().await);
+        assert_shutting_down(system.get_media("media", (0..0).into()).await);
+        assert_shutting_down(system.get_preview("media").await);
+
+        assert!(!shutdown_task.is_finished());
+        shutdown_task.abort();
+        assert!(shutdown_task.await.unwrap_err().is_cancelled());
+        drop(shutdown_lock);
     }
 
     #[tokio::test]

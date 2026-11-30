@@ -7,7 +7,7 @@ use crate::{
         persistence::{derived::AgentSanitized, entity},
         server_event_hub::ServerEvent,
     },
-    system::System,
+    system::{System, SystemShuttingDown},
 };
 
 impl System {
@@ -15,11 +15,13 @@ impl System {
     pub async fn listen_server_event(
         &self,
     ) -> Result<broadcast::Receiver<ServerEvent>, ListenServerEventError> {
+        self.shutdown_guard()?;
         Ok(self.server_event_hub.subscribe())
     }
 
     /// 获取所有 Agent
     pub async fn list_agents(&self) -> Result<Vec<AgentSanitized>, ListAgentsError> {
+        self.shutdown_guard()?;
         let models = self
             .persistence
             .transaction(async |transaction| entity::agent::Entity::find().all(transaction).await)
@@ -34,10 +36,15 @@ impl System {
 }
 
 #[derive(Error, Debug)]
-pub enum ListenServerEventError {}
+pub enum ListenServerEventError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
+}
 
 #[derive(Error, Debug)]
 pub enum ListAgentsError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
 }

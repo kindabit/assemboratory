@@ -34,11 +34,7 @@ pub fn spawn_agent_actor(system: System, agent_id: String) -> Result<(), SpawnAg
 
         if let Some(error) = error {
             tracing::error!(agent_id = %agent_id, error = %error, "agent actor terminated abnormally");
-            let _locks = system
-                .locks()
-                .acquire_locks([SystemLockRequest::ServerEventHub])
-                .await;
-            system.server_event_hub().publish(ServerEvent::Shutdown);
+            system.shutdown().await;
         }
     });
     Ok(())

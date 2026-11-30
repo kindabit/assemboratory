@@ -6,7 +6,7 @@ use crate::{
         agent_command_hub::{AgentCommand, PushError},
         persistence::entity,
     },
-    system::{System, SystemLockRequest},
+    system::{System, SystemLockRequest, SystemShuttingDown},
 };
 
 impl System {
@@ -18,6 +18,7 @@ impl System {
         agent_id: &str,
         agent_command: AgentCommand,
     ) -> Result<(), CommandAgentError> {
+        self.shutdown_guard()?;
         // 保证 actor_running 校验与命令入队之间，Actor 不会退出且 Agent 不会被删除。
         let _locks = self
             .locks
@@ -62,6 +63,8 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum CommandAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} has no running actor")]

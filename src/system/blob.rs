@@ -3,7 +3,10 @@ use std::range::Range;
 use sea_orm::{EntityTrait, TransactionError};
 use thiserror::Error;
 
-use crate::{service::persistence::entity, system::System};
+use crate::{
+    service::persistence::entity,
+    system::{System, SystemShuttingDown},
+};
 
 impl System {
     /// 获取指定媒体文件的指定范围的二进制数据
@@ -14,6 +17,7 @@ impl System {
         media_id: &str,
         range: Range<u64>,
     ) -> Result<Vec<u8>, GetMediaError> {
+        self.shutdown_guard()?;
         let media_id = media_id.to_owned();
         let blob = self
             .persistence
@@ -56,6 +60,7 @@ impl System {
 
     /// 获取指定媒体文件的预览的二进制数据
     pub async fn get_preview(&self, media_id: &str) -> Result<Option<Vec<u8>>, GetPreviewError> {
+        self.shutdown_guard()?;
         let media_id = media_id.to_owned();
         let preview = self
             .persistence
@@ -87,6 +92,8 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum GetMediaError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("media {media_id} does not exist")]
     MediaNotFound { media_id: String },
     #[error("invalid range {start}..{end} for media of size {media_size}")]
@@ -101,6 +108,8 @@ pub enum GetMediaError {
 
 #[derive(Error, Debug)]
 pub enum GetPreviewError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("media {media_id} does not exist")]
     MediaNotFound { media_id: String },
     #[error(transparent)]

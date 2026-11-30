@@ -12,7 +12,7 @@ use crate::{
         persistence::entity,
         server_event_hub::ServerEvent,
     },
-    system::{System, SystemLockRequest},
+    system::{System, SystemLockRequest, SystemShuttingDown},
     types::{AbstractMessageType, AbstractUserMessage},
 };
 
@@ -29,6 +29,7 @@ impl System {
         user_message: AbstractUserMessage,
         previews: Vec<Option<Vec<u8>>>,
     ) -> Result<(), MessageAgentError> {
+        self.shutdown_guard()?;
         if previews.len() != user_message.media_list.len() {
             return Err(MessageAgentError::PreviewCountMismatch {
                 expected: user_message.media_list.len(),
@@ -177,6 +178,8 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum MessageAgentError {
+    #[error(transparent)]
+    ShuttingDown(#[from] SystemShuttingDown),
     #[error("preview count {actual} does not match media count {expected}")]
     PreviewCountMismatch { expected: usize, actual: usize },
     #[error("agent {agent_id} does not exist")]

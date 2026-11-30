@@ -350,6 +350,56 @@ async fn actor_without_work_releases_the_agent() {
     assert_eq!(agent.error, None);
 }
 
+#[test]
+fn fatal_actor_error_terminates_process() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("service::agent_actor::tests::fatal_actor_error_process_child")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("ASSEMBBORATORY_FATAL_ACTOR_TEST_CHILD", "1")
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "child stdout:\n{}\nchild stderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn fatal_actor_error_process_child() {
+    if std::env::var_os("ASSEMBBORATORY_FATAL_ACTOR_TEST_CHILD").is_none() {
+        return;
+    }
+
+    let system = system_with_agent("fatal").await;
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::ActiveModel {
+                id: Set("fatal".to_owned()),
+                actor_state: Set(AgentActorState::NoActor.to_string()),
+                ..Default::default()
+            }
+            .update(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    spawn_agent_actor(system.clone(), "fatal".to_owned()).unwrap();
+
+    // 正常路径不会返回：Actor 完成清理和事件广播后会直接结束这个子进程。
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        std::future::pending::<()>(),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn moves_an_inbox_batch_and_its_media_atomically() {
     let system = system_with_agent("inbox").await;

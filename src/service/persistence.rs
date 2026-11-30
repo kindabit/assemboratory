@@ -23,6 +23,11 @@ impl Persistence {
     {
         self.db.transaction_async(callback).await
     }
+
+    /// 关闭底层连接池，并等待已借出的连接归还。
+    pub async fn close(&self) -> Result<(), sea_orm::DbErr> {
+        self.db.close_by_ref().await
+    }
 }
 
 pub async fn create_persistence(database_url: &str) -> Result<Persistence, CreateHandleError> {
