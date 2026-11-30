@@ -1,7 +1,7 @@
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
-    EntityTrait, TransactionError,
+    ColumnTrait, EntityTrait, QueryFilter, TransactionError,
 };
 use thiserror::Error;
 
@@ -183,33 +183,33 @@ impl System {
                     media_models.push(model);
                 }
 
-                // 只有本次调用将 actor_running 从 false 改为 true 时，才由它负责启动 Actor。
-                // 新 Actor 在 claim 的同一事务中初始化；恢复已有状态时不得覆盖为 Running。
-                let agent = if agent.actor_running {
-                    None
-                } else {
-                    let is_new_actor = agent.actor_state == AgentActorState::NoActor.to_string();
-                    let actor_state = if is_new_actor {
-                        AgentActorState::Running.to_string()
-                    } else {
-                        agent.actor_state.clone()
-                    };
-                    let error = if is_new_actor {
-                        None
-                    } else {
-                        agent.error.clone()
-                    };
-                    Some(
-                        entity::agent::ActiveModel {
-                            id: Set(agent.id),
-                            actor_running: Set(true),
-                            actor_state: Set(actor_state),
-                            error: Set(error),
-                            ..Default::default()
-                        }
-                        .update(transaction)
-                        .await?,
+                // 通过条件更新抢占 Actor 启动权，避免并发调用重复启动 Actor。
+                let claim = entity::agent::Entity::update_many()
+                    .set(entity::agent::ActiveModel {
+                        actor_running: Set(true),
+                        actor_state: Set(AgentActorState::Running.to_string()),
+                        error: Set(None),
+                        ..Default::default()
+                    })
+                    .filter(entity::agent::Column::Id.eq(agent.id.as_str()))
+                    .filter(entity::agent::Column::Archived.eq(false))
+                    .filter(entity::agent::Column::ActorRunning.eq(false))
+                    .filter(
+                        entity::agent::Column::ActorState.eq(AgentActorState::NoActor.to_string()),
                     )
+                    .exec(transaction)
+                    .await?;
+                let agent = if claim.rows_affected == 1 {
+                    Some(
+                        entity::agent::Entity::find_by_id(agent.id)
+                            .one(transaction)
+                            .await?
+                            .ok_or_else(|| MessageAgentError::AgentNotFound {
+                                agent_id: agent_id_for_transaction.clone(),
+                            })?,
+                    )
+                } else {
+                    None
                 };
 
                 Ok((inbox, media_models, agent))
@@ -434,6 +434,60 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![true, false]
         );
+    }
+
+    #[tokio::test]
+    async fn does_not_claim_an_offline_agent_with_residual_actor_state() {
+        let (_directory, system) = system_with_running_agent().await;
+        system
+            .agent_command_hub()
+            .create_queue("agent")
+            .await
+            .unwrap();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set("agent".to_owned()),
+                    actor_running: Set(false),
+                    actor_state: Set(AgentActorState::Paused.to_string()),
+                    error: Set(Some("residual error".to_owned())),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+        let mut server_events = system.server_event_hub().subscribe();
+
+        system
+            .message_agent(
+                "agent",
+                AbstractUserMessage {
+                    text: "message".to_owned(),
+                    media_list: Vec::new(),
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+
+        let agent = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::Entity::find_by_id("agent")
+                    .one(transaction)
+                    .await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!agent.actor_running);
+        assert_eq!(agent.actor_state, AgentActorState::Paused.to_string());
+        assert_eq!(agent.error.as_deref(), Some("residual error"));
+        assert_eq!(stored_counts(&system).await, (1, 0));
+        assert!(server_events.try_recv().is_err());
     }
 
     #[tokio::test]

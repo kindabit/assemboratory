@@ -15,7 +15,7 @@
 //! - InferenceFinished = AgentEvent::InferenceFinished 枚举变体
 //! - delta = 一个 ModelResponseDelta
 //!
-//! 这个循环用伪代码表示如下：
+//! Actor 的基本结构是一个循环，该循环用伪代码表示如下：
 //!
 //! ```text
 //! match actor_state {

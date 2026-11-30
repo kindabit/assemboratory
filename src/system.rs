@@ -9,7 +9,7 @@ pub mod provider;
 
 use std::sync::Arc;
 
-use sea_orm::{EntityTrait, TransactionError};
+use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionError};
 use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
@@ -114,11 +114,41 @@ impl System {
                 .map_err(NewError::FailToCreateAgentCommandQueue)?;
         }
 
-        for agent in agents.into_iter().filter(|agent| {
-            !agent.archived
-                && agent.actor_running
-                && agent.actor_state != AgentActorState::NoActor.to_string()
-        }) {
+        let agents_to_recover: Vec<_> = agents
+            .into_iter()
+            .filter(|agent| {
+                !agent.archived
+                    && agent.actor_running
+                    && agent.actor_state != AgentActorState::NoActor.to_string()
+            })
+            .collect();
+        let agent_ids: Vec<_> = agents_to_recover
+            .iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        if !agent_ids.is_empty() {
+            // 启动恢复不需要抢占；先清除所有待恢复 Agent 的旧错误，再启动任何 Actor。
+            system
+                .persistence
+                .transaction(async |transaction| {
+                    entity::agent::Entity::update_many()
+                        .set(entity::agent::ActiveModel {
+                            error: Set(None),
+                            ..Default::default()
+                        })
+                        .filter(entity::agent::Column::Id.is_in(agent_ids))
+                        .exec(transaction)
+                        .await
+                })
+                .await
+                .map_err(|error| match error {
+                    TransactionError::Connection(error) | TransactionError::Transaction(error) => {
+                        NewError::FailToClearAgentError(error)
+                    }
+                })?;
+        }
+
+        for agent in agents_to_recover {
             spawn_agent_actor(system.clone(), agent.id).map_err(NewError::FailToSpawnAgentActor)?;
         }
         Ok(system)
@@ -295,6 +325,8 @@ pub enum NewError {
     FailToCreatePersistenceHandle(persistence::CreateHandleError),
     #[error(transparent)]
     FailToLoadAgents(sea_orm::DbErr),
+    #[error(transparent)]
+    FailToClearAgentError(sea_orm::DbErr),
     #[error(transparent)]
     FailToCreateAgentEventTopic(CreateTopicError),
     #[error(transparent)]
@@ -589,6 +621,19 @@ mod tests {
         insert_agent(&system, "paused", true, AgentActorState::Paused, false).await;
         insert_agent(&system, "offline", false, AgentActorState::NoActor, false).await;
         insert_agent(&system, "archived", false, AgentActorState::NoActor, true).await;
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set("paused".to_owned()),
+                    error: Set(Some("stale error".to_owned())),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await
+            })
+            .await
+            .unwrap();
         drop(system);
 
         let system = System::new(&url).await.unwrap();
@@ -597,7 +642,9 @@ mod tests {
             assert!(system.agent_command_hub().queue(id).await.is_some());
         }
         wait_for_no_actor(&system, "running").await;
-        assert!(stored_agent(&system, "paused").await.actor_running);
+        let paused = stored_agent(&system, "paused").await;
+        assert!(paused.actor_running);
+        assert_eq!(paused.error, None);
         assert!(!stored_agent(&system, "offline").await.actor_running);
         assert!(!stored_agent(&system, "archived").await.actor_running);
 

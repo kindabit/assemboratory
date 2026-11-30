@@ -15,7 +15,7 @@ use thiserror::Error;
 
 use crate::{
     service::{
-        agent_actor::AgentActorState,
+        agent_actor::{AgentActorState, SpawnAgentActorError, spawn_agent_actor},
         agent_command_hub::CreateQueueError,
         agent_event_hub::CreateTopicError,
         persistence::{derived::AgentSanitized, entity},
@@ -27,7 +27,7 @@ use crate::{
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest, SystemShuttingDown},
-    types::NetworkParameter,
+    types::{AbstractMessageType, NetworkParameter},
 };
 
 #[derive(Deserialize)]
@@ -181,7 +181,8 @@ impl System {
 
     /// 取消归档 Agent
     ///
-    /// Agent 必须 archived=true 、 actor_running=false 并且 actor_state=NoActor
+    /// Agent 必须 archived=true 、 actor_running=false 并且 actor_state=NoActor 。
+    /// 若 inbox 中有 User 消息且 Actor 离线，则尝试启动 Actor 。
     pub async fn unarchive_agent(
         &self,
         agent_id: &str,
@@ -197,7 +198,7 @@ impl System {
             ])
             .await;
         let agent_id = agent_id.to_owned();
-        let model = self
+        let (model, actor_claimed) = self
             .persistence
             .transaction(async |transaction| {
                 let model = entity::agent::Entity::find_by_id(agent_id.as_str())
@@ -218,14 +219,56 @@ impl System {
                     });
                 }
 
-                entity::agent::ActiveModel {
+                let has_user_inbox = entity::agent_inbox::Entity::find()
+                    .filter(entity::agent_inbox::Column::AgentId.eq(agent_id.as_str()))
+                    .filter(
+                        entity::agent_inbox::Column::MessageType
+                            .eq(AbstractMessageType::User.to_string()),
+                    )
+                    .one(transaction)
+                    .await?
+                    .is_some();
+                let model = entity::agent::ActiveModel {
                     id: Set(model.id),
                     archived: Set(false),
                     ..Default::default()
                 }
                 .update(transaction)
-                .await
-                .map_err(UnarchiveAgentError::FailToAccessDatabase)
+                .await?;
+
+                let actor_claimed = if has_user_inbox {
+                    let claim = entity::agent::Entity::update_many()
+                        .set(entity::agent::ActiveModel {
+                            actor_running: Set(true),
+                            actor_state: Set(AgentActorState::Running.to_string()),
+                            error: Set(None),
+                            ..Default::default()
+                        })
+                        .filter(entity::agent::Column::Id.eq(model.id.as_str()))
+                        .filter(entity::agent::Column::Archived.eq(false))
+                        .filter(entity::agent::Column::ActorRunning.eq(false))
+                        .filter(
+                            entity::agent::Column::ActorState
+                                .eq(AgentActorState::NoActor.to_string()),
+                        )
+                        .exec(transaction)
+                        .await?;
+                    claim.rows_affected == 1
+                } else {
+                    false
+                };
+                let model = if actor_claimed {
+                    entity::agent::Entity::find_by_id(model.id)
+                        .one(transaction)
+                        .await?
+                        .ok_or_else(|| UnarchiveAgentError::AgentNotFound {
+                            agent_id: agent_id.clone(),
+                        })?
+                } else {
+                    model
+                };
+
+                Ok((model, actor_claimed))
             })
             .await
             .map_err(|error| match error {
@@ -235,6 +278,9 @@ impl System {
                 TransactionError::Transaction(error) => error,
             })?;
 
+        if actor_claimed {
+            spawn_agent_actor(self.clone(), agent_id)?;
+        }
         self.server_event_hub.publish(ServerEvent::AgentUpdate {
             agent: model.clone().into(),
         });
@@ -563,6 +609,8 @@ pub enum UnarchiveAgentError {
     AgentRunning { agent_id: String },
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
+    #[error(transparent)]
+    FailToSpawnAgentActor(#[from] SpawnAgentActorError),
 }
 
 #[derive(Error, Debug)]
@@ -627,7 +675,7 @@ mod tests {
             server_event_hub::ServerEvent,
         },
         system::System,
-        types::NetworkParameter,
+        types::{AbstractMessageType, NetworkParameter},
     };
 
     fn database_url(directory: &tempfile::TempDir) -> String {
@@ -893,6 +941,8 @@ mod tests {
 
         let unarchived = system.unarchive_agent("offline").await.unwrap();
         assert!(!unarchived.archived);
+        assert!(!unarchived.actor_running);
+        assert!(matches!(unarchived.actor_state, AgentActorState::NoActor));
         assert!(!stored_agent(&system, "offline").await.archived);
         assert!(matches!(
             system.unarchive_agent("offline").await,
@@ -902,6 +952,74 @@ mod tests {
             system.archive_agent("missing").await,
             Err(ArchiveAgentError::AgentNotFound { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn unarchive_with_user_inbox_spawns_actor() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_agent(&system, "archived", false, AgentActorState::NoActor, true).await;
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set("archived".to_owned()),
+                    error: Set(Some("old error".to_owned())),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await?;
+                entity::agent_inbox::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set("archived".to_owned()),
+                    message_type: Set(AbstractMessageType::User.to_string()),
+                    text: Set(Some("pending message".to_owned())),
+                    created_at: Set(0),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+
+        let unarchived = system.unarchive_agent("archived").await.unwrap();
+        assert!(!unarchived.archived);
+        assert!(unarchived.actor_running);
+        assert!(matches!(unarchived.actor_state, AgentActorState::Running));
+        assert_eq!(unarchived.error, None);
+
+        let terminal = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let agent = stored_agent(&system, "archived").await;
+                if !agent.actor_running {
+                    break agent;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(terminal.actor_state, AgentActorState::NoActor.to_string());
+        assert!(terminal.error.unwrap().contains("unknown provider"));
+
+        let (inbox_count, message_count) = system
+            .persistence()
+            .transaction(async |transaction| {
+                Ok::<_, sea_orm::DbErr>((
+                    entity::agent_inbox::Entity::find()
+                        .all(transaction)
+                        .await?
+                        .len(),
+                    entity::agent_message::Entity::find()
+                        .all(transaction)
+                        .await?
+                        .len(),
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(inbox_count, 0);
+        assert_eq!(message_count, 1);
     }
 
     #[tokio::test]
