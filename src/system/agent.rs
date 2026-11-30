@@ -5,8 +5,12 @@
 //! 归档后： actor_running=false & actor_state=NoActor & archived=true
 
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionError,
+    ActiveModelTrait,
+    ActiveValue::{NotSet, Set},
+    ColumnTrait, EntityTrait, QueryFilter, TransactionError,
 };
+use serde::Deserialize;
+use sha2::Digest;
 use thiserror::Error;
 
 use crate::{
@@ -15,11 +19,27 @@ use crate::{
         agent_command_hub::CreateQueueError,
         agent_event_hub::CreateTopicError,
         persistence::{derived::AgentSanitized, entity},
+        provider_store::{
+            ValidateQuadError,
+            types::{Format, Preset},
+        },
         secret_store,
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
+    types::NetworkParameter,
 };
+
+#[derive(Deserialize)]
+pub struct ConfigAgentParameter {
+    pub provider_id: String,
+    pub model_id: String,
+    pub format: Format,
+    pub preset: Preset,
+    /// 为 None 表示不更新 key
+    pub key: Option<String>,
+    pub network_parameter: NetworkParameter,
+}
 
 impl System {
     /// 使用指定 Agent Preset 创建 Agent
@@ -342,6 +362,134 @@ impl System {
         delete_key_result?;
         Ok(model.into())
     }
+
+    /// 配置 Agent
+    ///
+    /// 当该 Agent 未归档且 Actor 不在线时，可以更新该 Agent 的配置。
+    /// `key` 为 `None` 时保留现有 Key；更新 Key 后，不再被使用的旧 Key 会从操作系统 keyring 中删除。
+    pub async fn config_agent(
+        &self,
+        agent_id: &str,
+        parameter: ConfigAgentParameter,
+    ) -> Result<AgentSanitized, ConfigAgentError> {
+        self.provider_store.validate_quad(
+            &parameter.provider_id,
+            &parameter.model_id,
+            parameter.format,
+            parameter.preset,
+        )?;
+        let _locks = self
+            .locks
+            .acquire_locks([
+                SystemLockRequest::SecretStoreTransaction,
+                SystemLockRequest::AgentTransaction {
+                    agent_id: agent_id.to_owned(),
+                },
+                SystemLockRequest::ServerEventHub,
+            ])
+            .await;
+        let ConfigAgentParameter {
+            provider_id,
+            model_id,
+            format,
+            preset,
+            key,
+            network_parameter,
+        } = parameter;
+        let agent_id = agent_id.to_owned();
+        let key_ref = key.as_ref().map(|key| {
+            sha2::Sha256::digest(key.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        });
+        let network_parameter = serde_json::to_value(network_parameter)
+            .map_err(ConfigAgentError::InvalidNetworkParameter)?;
+
+        let (model, obsolete_key_ref) = self
+            .persistence
+            .transaction(async |transaction| {
+                let model = entity::agent::Entity::find_by_id(agent_id.as_str())
+                    .one(transaction)
+                    .await?
+                    .ok_or_else(|| ConfigAgentError::AgentNotFound {
+                        agent_id: agent_id.clone(),
+                    })?;
+                if model.archived {
+                    return Err(ConfigAgentError::AgentArchived {
+                        agent_id: agent_id.clone(),
+                    });
+                }
+                if model.actor_running || model.actor_state != AgentActorState::NoActor.to_string()
+                {
+                    return Err(ConfigAgentError::AgentRunning {
+                        agent_id: agent_id.clone(),
+                    });
+                }
+
+                if let (Some(key_ref), Some(key)) = (&key_ref, &key) {
+                    secret_store::set(key_ref, key).await?;
+                }
+
+                let previous_key_ref = model.key_ref;
+                let model = entity::agent::ActiveModel {
+                    id: Set(model.id),
+                    provider_id: Set(provider_id),
+                    model_id: Set(model_id),
+                    format: Set(format.to_string()),
+                    preset: Set(preset.to_string()),
+                    network_parameter: Set(network_parameter),
+                    key_ref: match &key_ref {
+                        Some(key_ref) => Set(key_ref.clone()),
+                        None => NotSet,
+                    },
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await?;
+
+                let obsolete_key_ref = match key_ref.as_deref() {
+                    Some(key_ref) if previous_key_ref != key_ref => {
+                        let used_by_agent = entity::agent::Entity::find()
+                            .filter(entity::agent::Column::KeyRef.eq(&previous_key_ref))
+                            .one(transaction)
+                            .await?
+                            .is_some();
+                        let used_by_preset = if used_by_agent {
+                            true
+                        } else {
+                            entity::agent_preset::Entity::find()
+                                .filter(entity::agent_preset::Column::KeyRef.eq(&previous_key_ref))
+                                .one(transaction)
+                                .await?
+                                .is_some()
+                        };
+                        if used_by_preset {
+                            None
+                        } else {
+                            Some(previous_key_ref)
+                        }
+                    }
+                    _ => None,
+                };
+                Ok((model, obsolete_key_ref))
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    ConfigAgentError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })?;
+
+        self.server_event_hub.publish(ServerEvent::AgentUpdate {
+            agent: model.clone().into(),
+        });
+        if let Some(key_ref) = obsolete_key_ref {
+            secret_store::delete(&key_ref).await?;
+        }
+        Ok(model.into())
+    }
 }
 
 #[derive(Error, Debug)]
@@ -392,6 +540,26 @@ pub enum DeleteAgentError {
     FailToDeleteKey(#[from] secret_store::DeleteError),
 }
 
+#[derive(Error, Debug)]
+pub enum ConfigAgentError {
+    #[error(transparent)]
+    InvalidProviderQuad(#[from] ValidateQuadError),
+    #[error("agent {agent_id} does not exist")]
+    AgentNotFound { agent_id: String },
+    #[error("agent {agent_id} is archived")]
+    AgentArchived { agent_id: String },
+    #[error("agent {agent_id} has a running actor")]
+    AgentRunning { agent_id: String },
+    #[error("invalid network parameter")]
+    InvalidNetworkParameter(#[source] serde_json::Error),
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
+    #[error(transparent)]
+    FailToSetKey(#[from] secret_store::SetError),
+    #[error(transparent)]
+    FailToDeleteKey(#[from] secret_store::DeleteError),
+}
+
 #[cfg(test)]
 mod tests {
     use sea_orm::{
@@ -400,14 +568,19 @@ mod tests {
         EntityTrait,
     };
 
-    use super::{ArchiveAgentError, DeleteAgentError, UnarchiveAgentError};
+    use super::{
+        ArchiveAgentError, ConfigAgentError, ConfigAgentParameter, DeleteAgentError,
+        UnarchiveAgentError,
+    };
     use crate::{
         service::{
             agent_actor::AgentActorState,
             persistence::entity,
             provider_store::types::{Format, Preset},
+            server_event_hub::ServerEvent,
         },
         system::System,
+        types::NetworkParameter,
     };
 
     fn database_url(directory: &tempfile::TempDir) -> String {
@@ -417,6 +590,22 @@ mod tests {
             .to_string_lossy()
             .replace('\\', "/");
         format!("sqlite://{path}?mode=rwc")
+    }
+
+    fn config_parameter(key: Option<&str>) -> ConfigAgentParameter {
+        ConfigAgentParameter {
+            provider_id: "commandcode".to_owned(),
+            model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+            format: Format::OpenAIChatCompletions,
+            preset: Preset::High,
+            key: key.map(str::to_owned),
+            network_parameter: NetworkParameter {
+                connection_timeout: 2000,
+                streaming_first_token_timeout: 3000,
+                streaming_sse_timeout: 4000,
+                non_streaming_response_timeout: 5000,
+            },
+        }
     }
 
     async fn insert_agent(
@@ -495,6 +684,65 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn config_agent_updates_offline_agent_and_publishes_event() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_agent(&system, "offline", false, AgentActorState::NoActor, false).await;
+        let mut events = system.server_event_hub().subscribe();
+
+        let configured = system
+            .config_agent("offline", config_parameter(None))
+            .await
+            .unwrap();
+        assert_eq!(configured.provider_id, "commandcode");
+        assert_eq!(configured.model_id, "deepseek/deepseek-v4.1-flash");
+        assert_eq!(configured.preset.to_string(), Preset::High.to_string());
+        assert_eq!(configured.network_parameter.connection_timeout, 2000);
+        assert_eq!(
+            configured.network_parameter.non_streaming_response_timeout,
+            5000
+        );
+
+        let stored = stored_agent(&system, "offline").await;
+        assert_eq!(stored.key_ref, "shared key");
+        assert_eq!(stored.provider_id, "commandcode");
+        assert_eq!(stored.model_id, "deepseek/deepseek-v4.1-flash");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(ServerEvent::AgentUpdate { agent }) if agent.id == "offline"
+        ));
+    }
+
+    #[tokio::test]
+    async fn config_agent_rejects_missing_running_and_archived_agents() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_agent(&system, "running", true, AgentActorState::Running, false).await;
+        insert_agent(&system, "archived", false, AgentActorState::NoActor, true).await;
+
+        assert!(matches!(
+            system
+                .config_agent("running", config_parameter(Some("new key")))
+                .await,
+            Err(ConfigAgentError::AgentRunning { .. })
+        ));
+        assert!(matches!(
+            system
+                .config_agent("archived", config_parameter(None))
+                .await,
+            Err(ConfigAgentError::AgentArchived { .. })
+        ));
+        assert!(matches!(
+            system.config_agent("missing", config_parameter(None)).await,
+            Err(ConfigAgentError::AgentNotFound { .. })
+        ));
+
+        let running = stored_agent(&system, "running").await;
+        assert_eq!(running.provider_id, "unused");
+        assert_eq!(running.key_ref, "shared key");
     }
 
     #[tokio::test]
