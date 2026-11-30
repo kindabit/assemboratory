@@ -17,6 +17,15 @@ pub struct NetworkParameter {
     pub non_streaming_response_timeout: u64,
 }
 
+impl NetworkParameter {
+    pub fn validate(&self) -> bool {
+        self.connection_timeout > 0
+            && self.streaming_first_token_timeout > 0
+            && self.streaming_sse_timeout > 0
+            && self.non_streaming_response_timeout > 0
+    }
+}
+
 #[derive(Clone)]
 pub struct AbstractMedia {
     pub mime: String,

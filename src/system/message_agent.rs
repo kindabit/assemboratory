@@ -16,10 +16,101 @@ use crate::{
     types::{AbstractMessageType, AbstractUserMessage},
 };
 
+const MAX_VIDEO_MEDIA_SIZE: u64 = 100 * 1024 * 1024;
+const MAX_OTHER_MEDIA_SIZE: u64 = 10 * 1024 * 1024;
+const MAX_TOTAL_MEDIA_SIZE: u64 = 250 * 1024 * 1024;
+const MAX_PREVIEW_SIZE: u64 = 512 * 1024;
+
+fn validate_media_size(index: usize, size: u64, is_video: bool) -> Result<(), MessageAgentError> {
+    let limit = if is_video {
+        MAX_VIDEO_MEDIA_SIZE
+    } else {
+        MAX_OTHER_MEDIA_SIZE
+    };
+    if size > limit {
+        return Err(MessageAgentError::MediaTooLarge { index, size, limit });
+    }
+    Ok(())
+}
+
+fn validate_total_media_size(size: u64) -> Result<(), MessageAgentError> {
+    if size > MAX_TOTAL_MEDIA_SIZE {
+        return Err(MessageAgentError::TotalMediaTooLarge {
+            size,
+            limit: MAX_TOTAL_MEDIA_SIZE,
+        });
+    }
+    Ok(())
+}
+
+fn validate_preview_size(index: usize, size: u64) -> Result<(), MessageAgentError> {
+    if size > MAX_PREVIEW_SIZE {
+        return Err(MessageAgentError::PreviewTooLarge {
+            index,
+            size,
+            limit: MAX_PREVIEW_SIZE,
+        });
+    }
+    Ok(())
+}
+
+fn is_webp_preview(preview: &[u8]) -> bool {
+    preview.len() >= 12 && &preview[..4] == b"RIFF" && &preview[8..12] == b"WEBP"
+}
+
+fn validate_message(
+    user_message: &AbstractUserMessage,
+    previews: &[Option<Vec<u8>>],
+) -> Result<(), MessageAgentError> {
+    if user_message.text.is_empty() {
+        return Err(MessageAgentError::EmptyText);
+    }
+    if previews.len() != user_message.media_list.len() {
+        return Err(MessageAgentError::PreviewCountMismatch {
+            expected: user_message.media_list.len(),
+            actual: previews.len(),
+        });
+    }
+
+    let mut total_media_size = 0_u64;
+    for (index, media) in user_message.media_list.iter().enumerate() {
+        let parsed_mime =
+            media
+                .mime
+                .parse::<mime::Mime>()
+                .map_err(|_| MessageAgentError::InvalidMediaMime {
+                    index,
+                    mime: media.mime.clone(),
+                })?;
+        if media.blob.is_empty() {
+            return Err(MessageAgentError::EmptyMedia { index });
+        }
+
+        let media_size = media.blob.len() as u64;
+        validate_media_size(index, media_size, parsed_mime.type_() == mime::VIDEO)?;
+        total_media_size = total_media_size.saturating_add(media_size);
+        validate_total_media_size(total_media_size)?;
+    }
+
+    for (index, preview) in previews.iter().enumerate() {
+        if let Some(preview) = preview {
+            validate_preview_size(index, preview.len() as u64)?;
+            if !is_webp_preview(preview) {
+                return Err(MessageAgentError::InvalidPreview { index });
+            }
+        }
+    }
+    Ok(())
+}
+
 impl System {
     /// 向指定 Agent 发送消息
     ///
-    /// 若指定 Agent 存在且不处于归档状态，则向指定 Agent 的 inbox 插入一条用户消息。
+    /// 首先校验消息文本不为空、媒体 MIME 合法并且不能有空媒体文件。
+    /// 单个媒体文件，若是视频不得超过 100MB ，其它类型的媒体文件单个不得超过 10MB ，所有媒体文件大小之和不得超过 250MB 。
+    /// 预览图若存在，必须为具有 RIFF/WebP 文件头的 WebP 图片，且单张不得超过 512KB 。
+    /// 上述大小均按 1024 进制计算。
+    /// 随后若指定 Agent 存在且不处于归档状态，则向指定 Agent 的 inbox 插入一条用户消息。
     /// 然后，若该 Agent 的 Actor 离线，则尝试启动该 Agent 的 Actor ，同一时刻一个 Agent 只能有一个在线的 Actor 。
     ///
     /// `previews` 必须与 `user_message.media_list` 等长并按位置对应，`None` 表示对应媒体没有预览。
@@ -30,12 +121,7 @@ impl System {
         previews: Vec<Option<Vec<u8>>>,
     ) -> Result<(), MessageAgentError> {
         self.shutdown_guard()?;
-        if previews.len() != user_message.media_list.len() {
-            return Err(MessageAgentError::PreviewCountMismatch {
-                expected: user_message.media_list.len(),
-                actual: previews.len(),
-            });
-        }
+        validate_message(&user_message, &previews)?;
 
         // Agent 锁串行化 inbox 写入和 actor_running 抢占；事件锁保证事件顺序与事务提交顺序一致。
         let _locks = self
@@ -180,6 +266,20 @@ impl System {
 pub enum MessageAgentError {
     #[error(transparent)]
     ShuttingDown(#[from] SystemShuttingDown),
+    #[error("message text must not be empty")]
+    EmptyText,
+    #[error("media at index {index} has invalid MIME type {mime:?}")]
+    InvalidMediaMime { index: usize, mime: String },
+    #[error("media at index {index} is empty")]
+    EmptyMedia { index: usize },
+    #[error("media at index {index} has size {size}, exceeding limit {limit}")]
+    MediaTooLarge { index: usize, size: u64, limit: u64 },
+    #[error("total media size {size} exceeds limit {limit}")]
+    TotalMediaTooLarge { size: u64, limit: u64 },
+    #[error("preview at index {index} has size {size}, exceeding limit {limit}")]
+    PreviewTooLarge { index: usize, size: u64, limit: u64 },
+    #[error("preview at index {index} does not have a WebP file header")]
+    InvalidPreview { index: usize },
     #[error("preview count {actual} does not match media count {expected}")]
     PreviewCountMismatch { expected: usize, actual: usize },
     #[error("agent {agent_id} does not exist")]
@@ -198,7 +298,11 @@ pub enum MessageAgentError {
 mod tests {
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, QueryOrder};
 
-    use super::MessageAgentError;
+    use super::{
+        MAX_OTHER_MEDIA_SIZE, MAX_PREVIEW_SIZE, MAX_TOTAL_MEDIA_SIZE, MAX_VIDEO_MEDIA_SIZE,
+        MessageAgentError, is_webp_preview, validate_media_size, validate_preview_size,
+        validate_total_media_size,
+    };
     use crate::{
         service::{
             agent_actor::AgentActorState,
@@ -256,6 +360,29 @@ mod tests {
         (directory, system)
     }
 
+    fn webp_preview() -> Vec<u8> {
+        b"RIFF\x04\x00\x00\x00WEBP".to_vec()
+    }
+
+    async fn stored_counts(system: &System) -> (usize, usize) {
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                Ok::<_, sea_orm::DbErr>((
+                    entity::agent_inbox::Entity::find()
+                        .all(transaction)
+                        .await?
+                        .len(),
+                    entity::agent_inbox_media::Entity::find()
+                        .all(transaction)
+                        .await?
+                        .len(),
+                ))
+            })
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn stores_previews_and_reports_them_in_the_inbox_event() {
         let (_directory, system) = system_with_running_agent().await;
@@ -277,7 +404,7 @@ mod tests {
                         },
                     ],
                 },
-                vec![Some(vec![9, 8]), None],
+                vec![Some(webp_preview()), None],
             )
             .await
             .unwrap();
@@ -293,7 +420,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(media.len(), 2);
-        assert_eq!(media[0].preview_blob, Some(vec![9, 8]));
+        assert_eq!(media[0].preview_blob, Some(webp_preview()));
         assert_eq!(media[1].preview_blob, None);
 
         let AgentEvent::NewInbox { inbox } = events.try_recv().unwrap() else {
@@ -333,22 +460,121 @@ mod tests {
             })
         ));
 
-        let counts = system
-            .persistence()
-            .transaction(async |transaction| {
-                Ok::<_, sea_orm::DbErr>((
-                    entity::agent_inbox::Entity::find()
-                        .all(transaction)
-                        .await?
-                        .len(),
-                    entity::agent_inbox_media::Entity::find()
-                        .all(transaction)
-                        .await?
-                        .len(),
-                ))
+        assert_eq!(stored_counts(&system).await, (0, 0));
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_message_content_without_writing() {
+        let (_directory, system) = system_with_running_agent().await;
+
+        assert!(matches!(
+            system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: String::new(),
+                        media_list: Vec::new(),
+                    },
+                    Vec::new(),
+                )
+                .await,
+            Err(MessageAgentError::EmptyText)
+        ));
+        assert!(matches!(
+            system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: "media".to_owned(),
+                        media_list: vec![AbstractMedia {
+                            mime: "not a MIME".to_owned(),
+                            blob: vec![1],
+                        }],
+                    },
+                    vec![None],
+                )
+                .await,
+            Err(MessageAgentError::InvalidMediaMime { index: 0, .. })
+        ));
+        assert!(matches!(
+            system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: "media".to_owned(),
+                        media_list: vec![AbstractMedia {
+                            mime: "image/png".to_owned(),
+                            blob: Vec::new(),
+                        }],
+                    },
+                    vec![None],
+                )
+                .await,
+            Err(MessageAgentError::EmptyMedia { index: 0 })
+        ));
+        assert!(matches!(
+            system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: "media".to_owned(),
+                        media_list: vec![AbstractMedia {
+                            mime: "image/png".to_owned(),
+                            blob: vec![1],
+                        }],
+                    },
+                    vec![Some(b"RIFF\x04\x00\x00\x00JPEG".to_vec())],
+                )
+                .await,
+            Err(MessageAgentError::InvalidPreview { index: 0 })
+        ));
+
+        assert_eq!(stored_counts(&system).await, (0, 0));
+    }
+
+    #[test]
+    fn enforces_media_and_preview_size_boundaries() {
+        assert!(validate_media_size(0, MAX_VIDEO_MEDIA_SIZE, true).is_ok());
+        assert!(matches!(
+            validate_media_size(2, MAX_VIDEO_MEDIA_SIZE + 1, true),
+            Err(MessageAgentError::MediaTooLarge {
+                index: 2,
+                size,
+                limit: MAX_VIDEO_MEDIA_SIZE,
+            }) if size == MAX_VIDEO_MEDIA_SIZE + 1
+        ));
+        assert!(validate_media_size(0, MAX_OTHER_MEDIA_SIZE, false).is_ok());
+        assert!(matches!(
+            validate_media_size(1, MAX_OTHER_MEDIA_SIZE + 1, false),
+            Err(MessageAgentError::MediaTooLarge {
+                index: 1,
+                limit: MAX_OTHER_MEDIA_SIZE,
+                ..
             })
-            .await
-            .unwrap();
-        assert_eq!(counts, (0, 0));
+        ));
+        assert!(validate_total_media_size(MAX_TOTAL_MEDIA_SIZE).is_ok());
+        assert!(matches!(
+            validate_total_media_size(MAX_TOTAL_MEDIA_SIZE + 1),
+            Err(MessageAgentError::TotalMediaTooLarge {
+                size,
+                limit: MAX_TOTAL_MEDIA_SIZE,
+            }) if size == MAX_TOTAL_MEDIA_SIZE + 1
+        ));
+        assert!(validate_preview_size(0, MAX_PREVIEW_SIZE).is_ok());
+        assert!(matches!(
+            validate_preview_size(3, MAX_PREVIEW_SIZE + 1),
+            Err(MessageAgentError::PreviewTooLarge {
+                index: 3,
+                size,
+                limit: MAX_PREVIEW_SIZE,
+            }) if size == MAX_PREVIEW_SIZE + 1
+        ));
+    }
+
+    #[test]
+    fn validates_webp_preview_file_headers() {
+        assert!(is_webp_preview(&webp_preview()));
+        assert!(!is_webp_preview(b"RIFF"));
+        assert!(!is_webp_preview(b"RIFF\x04\x00\x00\x00JPEG"));
     }
 }

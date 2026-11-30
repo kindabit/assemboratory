@@ -34,7 +34,8 @@ pub struct UpsertAgentPresetParameter {
 impl System {
     /// 新建或更新 Agent Preset
     ///
-    /// 首先校验 provider_id 、 model_id 、 format 和 preset 四元组。
+    /// 首先 trim name 并校验其不能为空，校验 network_parameter 中的超时值均非零；若 key 为 Some ，则还需校验 key 非空且可作为合法 HTTP Header 值。
+    /// 然后校验 provider_id 、 model_id 、 format 和 preset 四元组。
     /// 然后根据 name 是否存在判断是新建还是更新，如果 name 存在则更新，否则新建。
     /// 如果新建，则 key 不能为空；如果更新，则 key 为空表示不更新 key ，key 不为空表示将 key 更新为新的值。
     /// 如果更新了 key ，则检查旧 key 是否还被使用，如果旧 key 已经不被使用了，则从操作系统 keyring 中将其删除。
@@ -44,6 +45,19 @@ impl System {
         parameter: UpsertAgentPresetParameter,
     ) -> Result<AgentPresetSanitized, UpsertAgentPresetError> {
         self.shutdown_guard()?;
+        if parameter.name.trim().is_empty() {
+            return Err(UpsertAgentPresetError::EmptyName);
+        }
+        if !parameter.network_parameter.validate() {
+            return Err(UpsertAgentPresetError::InvalidNetworkTimeout);
+        }
+        if let Some(key) = parameter.key.as_deref() {
+            if key.is_empty() {
+                return Err(UpsertAgentPresetError::EmptyKey);
+            }
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(UpsertAgentPresetError::InvalidKey)?;
+        }
         self.provider_store.validate_quad(
             &parameter.provider_id,
             &parameter.model_id,
@@ -64,6 +78,7 @@ impl System {
             key,
             network_parameter,
         } = parameter;
+        let name = name.trim().to_owned();
         let name_for_query = name.clone();
         let key_ref = key.as_ref().map(|key| {
             sha2::Sha256::digest(key.as_bytes())
@@ -169,7 +184,7 @@ impl System {
 
     /// 删除 Agent Preset
     ///
-    /// 首先检查该 Agent Preset 是否存在，如果存在则删除。
+    /// 首先 trim name 并校验其不能为空，然后检查该 Agent Preset 是否存在，如果存在则删除。
     /// 然后检查被删除的 key 是否还有其它 Agent 或 Agent Preset 在使用，如果没有则从操作系统 keyring 中删除该 key 。
     /// 最后返回被删除的 Agent Preset 。
     pub async fn delete_agent_preset(
@@ -177,6 +192,10 @@ impl System {
         name: &str,
     ) -> Result<AgentPresetSanitized, DeleteAgentPresetError> {
         self.shutdown_guard()?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(DeleteAgentPresetError::EmptyName);
+        }
         let _locks = self
             .locks
             .acquire_locks([SystemLockRequest::SecretStoreTransaction])
@@ -230,6 +249,14 @@ impl System {
 pub enum UpsertAgentPresetError {
     #[error(transparent)]
     ShuttingDown(#[from] SystemShuttingDown),
+    #[error("agent preset name must not be empty")]
+    EmptyName,
+    #[error("network timeouts must not be zero")]
+    InvalidNetworkTimeout,
+    #[error("key must not be empty")]
+    EmptyKey,
+    #[error("key must be a valid HTTP header value")]
+    InvalidKey(#[source] reqwest::header::InvalidHeaderValue),
     #[error(transparent)]
     InvalidProviderQuad(#[from] ValidateQuadError),
     #[error("key is required when creating an agent preset")]
@@ -256,10 +283,152 @@ pub enum ListAgentPresetsError {
 pub enum DeleteAgentPresetError {
     #[error(transparent)]
     ShuttingDown(#[from] SystemShuttingDown),
+    #[error("agent preset name must not be empty")]
+    EmptyName,
     #[error("agent preset {name} does not exist")]
     NotFound { name: String },
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
     FailToDeleteKey(#[from] secret_store::DeleteError),
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
+
+    use super::{DeleteAgentPresetError, UpsertAgentPresetError, UpsertAgentPresetParameter};
+    use crate::{
+        service::{
+            persistence::entity,
+            provider_store::types::{Format, Preset},
+        },
+        system::System,
+        types::NetworkParameter,
+    };
+
+    fn database_url(directory: &tempfile::TempDir) -> String {
+        let path = directory
+            .path()
+            .join("agent_preset.sqlite")
+            .to_string_lossy()
+            .replace('\\', "/");
+        format!("sqlite://{path}?mode=rwc")
+    }
+
+    fn parameter(name: &str, key: Option<&str>) -> UpsertAgentPresetParameter {
+        UpsertAgentPresetParameter {
+            name: name.to_owned(),
+            description: "updated".to_owned(),
+            provider_id: "commandcode".to_owned(),
+            model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+            format: Format::OpenAIChatCompletions,
+            preset: Preset::High,
+            key: key.map(str::to_owned),
+            network_parameter: NetworkParameter {
+                connection_timeout: 1000,
+                streaming_first_token_timeout: 2000,
+                streaming_sse_timeout: 3000,
+                non_streaming_response_timeout: 4000,
+            },
+        }
+    }
+
+    async fn insert_preset(system: &System, name: &str, key_ref: &str) {
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_preset::ActiveModel {
+                    name: Set(name.to_owned()),
+                    description: Set("original".to_owned()),
+                    provider_id: Set("unused".to_owned()),
+                    model_id: Set("unused".to_owned()),
+                    format: Set(Format::OpenAIChatCompletions.to_string()),
+                    preset: Set(Preset::Off.to_string()),
+                    network_parameter: Set(serde_json::json!({
+                        "connection_timeout": 1000,
+                        "streaming_first_token_timeout": 1000,
+                        "streaming_sse_timeout": 1000,
+                        "non_streaming_response_timeout": 1000
+                    })),
+                    key_ref: Set(key_ref.to_owned()),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn upsert_trims_name_and_rejects_invalid_parameters() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_preset(&system, "preset", "shared key").await;
+
+        let updated = system
+            .upsert_agent_preset(parameter("  preset  ", None))
+            .await
+            .unwrap();
+        assert_eq!(updated.name, "preset");
+        assert_eq!(updated.description, "updated");
+        let stored = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_preset::Entity::find_by_id("preset")
+                    .one(transaction)
+                    .await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.description, "updated");
+        assert_eq!(stored.key_ref, "shared key");
+
+        assert!(matches!(
+            system.upsert_agent_preset(parameter(" \t", None)).await,
+            Err(UpsertAgentPresetError::EmptyName)
+        ));
+        let mut zero_timeout = parameter("preset", None);
+        zero_timeout.network_parameter.streaming_sse_timeout = 0;
+        assert!(matches!(
+            system.upsert_agent_preset(zero_timeout).await,
+            Err(UpsertAgentPresetError::InvalidNetworkTimeout)
+        ));
+        assert!(matches!(
+            system
+                .upsert_agent_preset(parameter("preset", Some("")))
+                .await,
+            Err(UpsertAgentPresetError::EmptyKey)
+        ));
+        assert!(matches!(
+            system
+                .upsert_agent_preset(parameter("preset", Some("bad\nkey")))
+                .await,
+            Err(UpsertAgentPresetError::InvalidKey(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn delete_trims_name_and_rejects_empty_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_preset(&system, "preset", "shared key").await;
+        insert_preset(&system, "other", "shared key").await;
+
+        assert!(matches!(
+            system.delete_agent_preset(" \n").await,
+            Err(DeleteAgentPresetError::EmptyName)
+        ));
+        let deleted = system.delete_agent_preset("  preset  ").await.unwrap();
+        assert_eq!(deleted.name, "preset");
+        assert!(matches!(
+            system.delete_agent_preset("  missing  ").await,
+            Err(DeleteAgentPresetError::NotFound { name }) if name == "missing"
+        ));
+
+        let remaining = system.list_agent_presets().await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "other");
+    }
 }

@@ -43,12 +43,23 @@ pub struct ConfigAgentParameter {
 
 impl System {
     /// 使用指定 Agent Preset 创建 Agent
+    ///
+    /// agent_name 和 agent_preset_name 会先 trim ，且不能为空。
     pub async fn create_agent(
         &self,
         agent_name: &str,
         agent_preset_name: &str,
     ) -> Result<AgentSanitized, CreateAgentError> {
         self.shutdown_guard()?;
+        let agent_name = agent_name.trim();
+        if agent_name.is_empty() {
+            return Err(CreateAgentError::EmptyAgentName);
+        }
+        let agent_preset_name = agent_preset_name.trim();
+        if agent_preset_name.is_empty() {
+            return Err(CreateAgentError::EmptyAgentPresetName);
+        }
+
         // 与 Preset 删除互斥，避免预设的 Key 在 Agent 写入前被删除。
         // 同时保证服务器事件的发布顺序与相关数据库事务的提交顺序一致。
         let _locks = self
@@ -369,6 +380,7 @@ impl System {
 
     /// 配置 Agent
     ///
+    /// 首先校验 network_parameter 中的超时值均非零；若 key 为 Some ，则还需校验 key 非空且可作为合法 HTTP Header 值。
     /// 当该 Agent 未归档且 Actor 不在线时，可以更新该 Agent 的配置。
     /// `key` 为 `None` 时保留现有 Key；更新 Key 后，不再被使用的旧 Key 会从操作系统 keyring 中删除。
     pub async fn config_agent(
@@ -377,6 +389,16 @@ impl System {
         parameter: ConfigAgentParameter,
     ) -> Result<AgentSanitized, ConfigAgentError> {
         self.shutdown_guard()?;
+        if !parameter.network_parameter.validate() {
+            return Err(ConfigAgentError::InvalidNetworkTimeout);
+        }
+        if let Some(key) = parameter.key.as_deref() {
+            if key.is_empty() {
+                return Err(ConfigAgentError::EmptyKey);
+            }
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(ConfigAgentError::InvalidKey)?;
+        }
         self.provider_store.validate_quad(
             &parameter.provider_id,
             &parameter.model_id,
@@ -501,6 +523,10 @@ impl System {
 pub enum CreateAgentError {
     #[error(transparent)]
     ShuttingDown(#[from] SystemShuttingDown),
+    #[error("agent name must not be empty")]
+    EmptyAgentName,
+    #[error("agent preset name must not be empty")]
+    EmptyAgentPresetName,
     #[error("agent preset {name} does not exist")]
     AgentPresetNotFound { name: String },
     #[error(transparent)]
@@ -557,6 +583,12 @@ pub enum DeleteAgentError {
 pub enum ConfigAgentError {
     #[error(transparent)]
     ShuttingDown(#[from] SystemShuttingDown),
+    #[error("network timeouts must not be zero")]
+    InvalidNetworkTimeout,
+    #[error("key must not be empty")]
+    EmptyKey,
+    #[error("key must be a valid HTTP header value")]
+    InvalidKey(#[source] reqwest::header::InvalidHeaderValue),
     #[error(transparent)]
     InvalidProviderQuad(#[from] ValidateQuadError),
     #[error("agent {agent_id} does not exist")]
@@ -584,8 +616,8 @@ mod tests {
     };
 
     use super::{
-        ArchiveAgentError, ConfigAgentError, ConfigAgentParameter, DeleteAgentError,
-        UnarchiveAgentError,
+        ArchiveAgentError, ConfigAgentError, ConfigAgentParameter, CreateAgentError,
+        DeleteAgentError, UnarchiveAgentError,
     };
     use crate::{
         service::{
@@ -699,6 +731,68 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_agent_trims_and_validates_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_shared_key_preset(&system).await;
+
+        assert!(matches!(
+            system.create_agent(" \t", "shared key preset").await,
+            Err(CreateAgentError::EmptyAgentName)
+        ));
+        assert!(matches!(
+            system.create_agent("agent", " \n").await,
+            Err(CreateAgentError::EmptyAgentPresetName)
+        ));
+
+        let created = system
+            .create_agent("  agent  ", "  shared key preset  ")
+            .await
+            .unwrap();
+        assert_eq!(created.name, "agent");
+        assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
+    }
+
+    #[tokio::test]
+    async fn config_agent_rejects_invalid_network_parameters_and_keys() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+
+        for field in 0..4 {
+            let mut parameter = config_parameter(None);
+            match field {
+                0 => parameter.network_parameter.connection_timeout = 0,
+                1 => parameter.network_parameter.streaming_first_token_timeout = 0,
+                2 => parameter.network_parameter.streaming_sse_timeout = 0,
+                3 => parameter.network_parameter.non_streaming_response_timeout = 0,
+                _ => unreachable!(),
+            }
+            assert!(matches!(
+                system.config_agent("missing", parameter).await,
+                Err(ConfigAgentError::InvalidNetworkTimeout)
+            ));
+        }
+        assert!(matches!(
+            system
+                .config_agent("missing", config_parameter(Some("")))
+                .await,
+            Err(ConfigAgentError::EmptyKey)
+        ));
+        assert!(matches!(
+            system
+                .config_agent("missing", config_parameter(Some("bad\nkey")))
+                .await,
+            Err(ConfigAgentError::InvalidKey(_))
+        ));
+        assert!(matches!(
+            system
+                .config_agent("missing", config_parameter(Some("valid key")))
+                .await,
+            Err(ConfigAgentError::AgentNotFound { .. })
+        ));
     }
 
     #[tokio::test]

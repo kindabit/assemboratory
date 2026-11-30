@@ -16,20 +16,19 @@ agent 配置能力 # 已完成
 工具 panic 局部隔离 # 已完成
 System 缺少 shutdown 能力 # 已完成
 删除 AgentList 事件 # 已完成
-
-网络错误或模型输出异常时的重试机制
-在 http 层，接口调用应该在独立 tokio 任务中进行，并且应该实现通用的请求去重机制
-考虑在推理请求的连接建立阶段相应 Pause 或 Stop 命令
-
-Agent Actor 的部分错误需要写入 error 字段并发布 AgentUpdate 事件，启动 Agent Actor 时需要清空 error 字段并发布 AgentUpdate 事件。
-
-缺少校验：
+缺少校验： # 已完成
 - Agent／Preset 名称非空及 trim
 - Key 非空、可作为 HTTP Header
 - 网络超时值非零
 - 消息文本非空
 - 媒体 MIME、空文件及图片／音频／视频大小限制
 - WebP 预览格式、文件头和大小限制
+
+网络错误或模型输出异常时的重试机制
+在 http 层，接口调用应该在独立 tokio 任务中进行，并且应该实现通用的请求去重机制
+考虑在推理请求的连接建立阶段相应 Pause 或 Stop 命令
+
+Agent Actor 的部分错误需要写入 error 字段并发布 AgentUpdate 事件，启动 Agent Actor 时需要清空 error 字段并发布 AgentUpdate 事件。
 
 关于归档的遗留问题：
 是否允许在 inbox 中存在 User 时归档？归档时是否应该清空命令队列？是否应该清空事件队列？解除归档时若 inbox 中有 User 是否应该启动 Actor ？
