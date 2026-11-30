@@ -3,7 +3,7 @@ use tokio::sync::broadcast;
 
 use crate::service::persistence::derived::AgentSanitized;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub enum ServerEvent {
     Shutdown,
     AgentList { agents: Vec<AgentSanitized> },

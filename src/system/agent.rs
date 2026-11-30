@@ -342,20 +342,6 @@ impl System {
         delete_key_result?;
         Ok(model.into())
     }
-
-    /// 获取所有 Agent
-    pub async fn list_agents(&self) -> Result<Vec<AgentSanitized>, ListAgentsError> {
-        let models = self
-            .persistence
-            .transaction(async |transaction| entity::agent::Entity::find().all(transaction).await)
-            .await
-            .map_err(|error| match error {
-                TransactionError::Connection(error) | TransactionError::Transaction(error) => {
-                    ListAgentsError::FailToAccessDatabase(error)
-                }
-            })?;
-        Ok(models.into_iter().map(AgentSanitized::from).collect())
-    }
 }
 
 #[derive(Error, Debug)]
@@ -404,12 +390,6 @@ pub enum DeleteAgentError {
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
     FailToDeleteKey(#[from] secret_store::DeleteError),
-}
-
-#[derive(Error, Debug)]
-pub enum ListAgentsError {
-    #[error(transparent)]
-    FailToAccessDatabase(#[from] sea_orm::DbErr),
 }
 
 #[cfg(test)]

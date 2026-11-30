@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// 时间单位：毫秒
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NetworkParameter {
     /// 建立 TCP/TLS 连接的最长等待时间
     pub connection_timeout: u64,

@@ -26,6 +26,8 @@ src/
         agent.rs # Agent 创建、归档、解除归档和删除
         message_agent.rs # 向 Agent 发送消息与启动 Actor
         command_agent.rs # 向 Agent 发送命令
+        listen_agent_event.rs # 监听 Agent 事件、获取 Agent 快照与历史
+        listen_server_event.rs # 监听服务器事件、获取 Agent 列表
     entrance.rs
     lib.rs
     logging.rs
