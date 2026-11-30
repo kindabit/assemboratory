@@ -271,4 +271,9 @@ impl LockRegistry {
     pub async fn remove(&self, key: &str) {
         self.locks.lock().await.remove(key);
     }
+
+    #[cfg(test)]
+    pub async fn contains_key(&self, key: &str) -> bool {
+        self.locks.lock().await.contains_key(key)
+    }
 }

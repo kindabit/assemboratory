@@ -1,0 +1,34 @@
+# 项目基本信息
+
+名称： assemboratory
+状态：开发初期
+
+# 项目结构
+
+src/
+    service/
+        agent_actor/
+        persistence/
+        provider/
+        provider_store/
+        tool_store/
+        agent_actor.rs # Agent 推理循环、事件发布与命令处理
+        agent_command_hub.rs # per-agent “客户端 -> 服务端” Agent 命令上传
+        agent_event_hub.rs # per-agent “服务端 -> 客户端” Agent 事件广播
+        persistence.rs
+        provider_store.rs # 推理服务供应商元数据
+        provider.rs # 推理服务接口访问
+        secret_store.rs # 操作系统 keyring
+        server_event_hub.rs # 单 topic “服务端 -> 客户端”服务器事件广播
+        tool_store.rs # 工具清单与工具调用
+    system/
+        agent_preset.rs # Agent Preset 的增删改查
+        agent.rs # Agent 创建、归档、解除归档和删除
+        message_agent.rs # 向 Agent 发送消息与启动 Actor
+    entrance.rs
+    lib.rs
+    logging.rs
+    main.rs
+    service.rs
+    system.rs
+    types.rs # 暂不归类的类型

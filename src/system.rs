@@ -146,13 +146,13 @@ pub struct SystemLocks {
     /// 确保 secret_store 模块内的函数调用与相关的数据库事务按正确顺序发生
     secret_store_transaction_lock: Arc<Mutex<()>>,
 
-    /// per-agent 锁
+    /// per-agent 锁，协调单个 Agent 跨多事务的操作
     agent_transaction_locks: Arc<LockRegistry>,
 
-    /// per-agent 锁
+    /// per-agent 锁，协调需要同时发起数据库事务和处理 Agent 命令的操作
     agent_command_hub_locks: Arc<LockRegistry>,
 
-    /// per-agent 锁
+    /// per-agent 锁，协调需要同时发起数据库事务和发布 Agent 事件的操作
     agent_event_hub_locks: Arc<LockRegistry>,
 
     /// 确保服务器事件以及相关的数据库事务按照正确顺序发生
@@ -208,6 +208,13 @@ impl SystemLocks {
         }
 
         SystemLockGuards { _guards: guards }
+    }
+
+    /// 删除指定 Agent 的全部 per-agent 锁对象。
+    pub async fn remove_agent_locks(&self, agent_id: &str) {
+        self.agent_transaction_locks.remove(agent_id).await;
+        self.agent_command_hub_locks.remove(agent_id).await;
+        self.agent_event_hub_locks.remove(agent_id).await;
     }
 }
 

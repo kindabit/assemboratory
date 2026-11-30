@@ -84,58 +84,62 @@ impl System {
                 None => NotSet,
             },
         };
-        let (model, obsolete_key_ref) = self.persistence.transaction(async |transaction| {
-            let existing_model = entity::agent_preset::Entity::find_by_id(name_for_query)
-                .one(transaction)
-                .await?;
-            if existing_model.is_none() && key.is_none() {
-                return Err(UpsertAgentPresetError::MissingKey);
-            }
+        let (model, obsolete_key_ref) = self
+            .persistence
+            .transaction(async |transaction| {
+                let existing_model = entity::agent_preset::Entity::find_by_id(name_for_query)
+                    .one(transaction)
+                    .await?;
+                if existing_model.is_none() && key.is_none() {
+                    return Err(UpsertAgentPresetError::MissingKey);
+                }
 
-            let previous_key_ref = existing_model.as_ref().map(|model| model.key_ref.clone());
-            if let (Some(key_ref), Some(key)) = (&key_ref, &key) {
-                secret_store::set(key_ref, key).await?;
-            }
+                let previous_key_ref = existing_model.as_ref().map(|model| model.key_ref.clone());
+                if let (Some(key_ref), Some(key)) = (&key_ref, &key) {
+                    secret_store::set(key_ref, key).await?;
+                }
 
-            let model = if existing_model.is_some() {
-                active_model.update(transaction).await?
-            } else {
-                active_model.insert(transaction).await?
-            };
+                let model = if existing_model.is_some() {
+                    active_model.update(transaction).await?
+                } else {
+                    active_model.insert(transaction).await?
+                };
 
-            let obsolete_key_ref = match (previous_key_ref, key_ref.as_deref()) {
-                (Some(previous_key_ref), Some(key_ref)) if previous_key_ref.as_str() != key_ref => {
-                    let used_by_agent = entity::agent::Entity::find()
-                        .filter(entity::agent::Column::KeyRef.eq(&previous_key_ref))
-                        .one(transaction)
-                        .await?
-                        .is_some();
-                    let used_by_preset = if used_by_agent {
-                        true
-                    } else {
-                        entity::agent_preset::Entity::find()
-                            .filter(entity::agent_preset::Column::KeyRef.eq(&previous_key_ref))
+                let obsolete_key_ref = match (previous_key_ref, key_ref.as_deref()) {
+                    (Some(previous_key_ref), Some(key_ref))
+                        if previous_key_ref.as_str() != key_ref =>
+                    {
+                        let used_by_agent = entity::agent::Entity::find()
+                            .filter(entity::agent::Column::KeyRef.eq(&previous_key_ref))
                             .one(transaction)
                             .await?
-                            .is_some()
-                    };
-                    if used_by_preset {
-                        None
-                    } else {
-                        Some(previous_key_ref)
+                            .is_some();
+                        let used_by_preset = if used_by_agent {
+                            true
+                        } else {
+                            entity::agent_preset::Entity::find()
+                                .filter(entity::agent_preset::Column::KeyRef.eq(&previous_key_ref))
+                                .one(transaction)
+                                .await?
+                                .is_some()
+                        };
+                        if used_by_preset {
+                            None
+                        } else {
+                            Some(previous_key_ref)
+                        }
                     }
+                    _ => None,
+                };
+                Ok((model, obsolete_key_ref))
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    UpsertAgentPresetError::FailToAccessDatabase(error)
                 }
-                _ => None,
-            };
-            Ok((model, obsolete_key_ref))
-        })
-        .await
-        .map_err(|error| match error {
-            TransactionError::Connection(error) => {
-                UpsertAgentPresetError::FailToAccessDatabase(error)
-            }
-            TransactionError::Transaction(error) => error,
-        })?;
+                TransactionError::Transaction(error) => error,
+            })?;
 
         if let Some(key_ref) = obsolete_key_ref {
             secret_store::delete(&key_ref).await?;
@@ -147,15 +151,17 @@ impl System {
     pub async fn list_agent_presets(
         &self,
     ) -> Result<Vec<AgentPresetSanitized>, ListAgentPresetsError> {
-        let models = self.persistence.transaction(async |transaction| {
-            entity::agent_preset::Entity::find().all(transaction).await
-        })
-        .await
-        .map_err(|error| match error {
-            TransactionError::Connection(error) | TransactionError::Transaction(error) => {
-                ListAgentPresetsError::FailToAccessDatabase(error)
-            }
-        })?;
+        let models = self
+            .persistence
+            .transaction(async |transaction| {
+                entity::agent_preset::Entity::find().all(transaction).await
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) | TransactionError::Transaction(error) => {
+                    ListAgentPresetsError::FailToAccessDatabase(error)
+                }
+            })?;
         Ok(models.into_iter().map(AgentPresetSanitized::from).collect())
     }
 
@@ -173,40 +179,42 @@ impl System {
             .acquire_locks([SystemLockRequest::SecretStoreTransaction])
             .await;
         let name = name.to_owned();
-        let (model, obsolete_key_ref) = self.persistence.transaction(async |transaction| {
-            let model = entity::agent_preset::Entity::find_by_id(name.as_str())
-                .one(transaction)
-                .await?
-                .ok_or_else(|| DeleteAgentPresetError::NotFound { name: name.clone() })?;
-            let key_ref = model.key_ref.clone();
-            entity::agent_preset::Entity::delete_by_id(name.as_str())
-                .exec(transaction)
-                .await?;
-
-            let used_by_agent = entity::agent::Entity::find()
-                .filter(entity::agent::Column::KeyRef.eq(&key_ref))
-                .one(transaction)
-                .await?
-                .is_some();
-            let used_by_preset = if used_by_agent {
-                true
-            } else {
-                entity::agent_preset::Entity::find()
-                    .filter(entity::agent_preset::Column::KeyRef.eq(&key_ref))
+        let (model, obsolete_key_ref) = self
+            .persistence
+            .transaction(async |transaction| {
+                let model = entity::agent_preset::Entity::find_by_id(name.as_str())
                     .one(transaction)
                     .await?
-                    .is_some()
-            };
-            let obsolete_key_ref = if used_by_preset { None } else { Some(key_ref) };
-            Ok((model, obsolete_key_ref))
-        })
-        .await
-        .map_err(|error| match error {
-            TransactionError::Connection(error) => {
-                DeleteAgentPresetError::FailToAccessDatabase(error)
-            }
-            TransactionError::Transaction(error) => error,
-        })?;
+                    .ok_or_else(|| DeleteAgentPresetError::NotFound { name: name.clone() })?;
+                let key_ref = model.key_ref.clone();
+                entity::agent_preset::Entity::delete_by_id(name.as_str())
+                    .exec(transaction)
+                    .await?;
+
+                let used_by_agent = entity::agent::Entity::find()
+                    .filter(entity::agent::Column::KeyRef.eq(&key_ref))
+                    .one(transaction)
+                    .await?
+                    .is_some();
+                let used_by_preset = if used_by_agent {
+                    true
+                } else {
+                    entity::agent_preset::Entity::find()
+                        .filter(entity::agent_preset::Column::KeyRef.eq(&key_ref))
+                        .one(transaction)
+                        .await?
+                        .is_some()
+                };
+                let obsolete_key_ref = if used_by_preset { None } else { Some(key_ref) };
+                Ok((model, obsolete_key_ref))
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    DeleteAgentPresetError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })?;
 
         if let Some(key_ref) = obsolete_key_ref {
             secret_store::delete(&key_ref).await?;
