@@ -1,7 +1,7 @@
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
-    ColumnTrait, EntityTrait, QueryFilter, TransactionError,
+    ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionError,
 };
 use sha2::Digest;
 use thiserror::Error;
@@ -171,7 +171,10 @@ impl System {
         let models = self
             .persistence
             .transaction(async |transaction| {
-                entity::agent_preset::Entity::find().all(transaction).await
+                entity::agent_preset::Entity::find()
+                    .order_by_asc(entity::agent_preset::Column::Name)
+                    .all(transaction)
+                    .await
             })
             .await
             .map_err(|error| match error {
@@ -407,6 +410,24 @@ mod tests {
                 .await,
             Err(UpsertAgentPresetError::InvalidKey(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn list_agent_presets_sorts_by_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_preset(&system, "zeta", "key").await;
+        insert_preset(&system, "alpha", "key").await;
+        insert_preset(&system, "middle", "key").await;
+
+        let presets = system.list_agent_presets().await.unwrap();
+        assert_eq!(
+            presets
+                .iter()
+                .map(|preset| preset.name.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "middle", "zeta"]
+        );
     }
 
     #[tokio::test]

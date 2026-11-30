@@ -1,4 +1,4 @@
-use sea_orm::{EntityTrait, TransactionError};
+use sea_orm::{EntityTrait, QueryOrder, TransactionError};
 use thiserror::Error;
 use tokio::sync::broadcast;
 
@@ -24,7 +24,12 @@ impl System {
         self.shutdown_guard()?;
         let models = self
             .persistence
-            .transaction(async |transaction| entity::agent::Entity::find().all(transaction).await)
+            .transaction(async |transaction| {
+                entity::agent::Entity::find()
+                    .order_by_desc(entity::agent::Column::CreatedAt)
+                    .all(transaction)
+                    .await
+            })
             .await
             .map_err(|error| match error {
                 TransactionError::Connection(error) | TransactionError::Transaction(error) => {

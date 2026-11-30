@@ -604,7 +604,10 @@ async fn message_agent_spawns_actor_and_releases_it_after_request_failure() {
     while let Ok(event) = agent_events.try_recv() {
         match event {
             AgentEvent::InferenceStarted => inference_started = true,
-            AgentEvent::InferenceFinished => inference_finished = true,
+            AgentEvent::InferenceFinished { is_error } => {
+                assert!(is_error);
+                inference_finished = true;
+            }
             AgentEvent::InboxRemoved { .. } => inbox_removed = true,
             AgentEvent::MessageAppended { .. } => message_appended = true,
             _ => {}
@@ -718,6 +721,11 @@ async fn pausing_state_is_preserved_during_recovery() {
 #[tokio::test]
 async fn inference_pause_finishes_output_before_pausing() {
     let system = system_with_agent("inference-pause").await;
+    let mut events = system
+        .agent_event_hub()
+        .subscribe("inference-pause")
+        .await
+        .unwrap();
     let command_queue = actor_command_queue(&system, "inference-pause")
         .await
         .unwrap();
@@ -740,6 +748,14 @@ async fn inference_pause_finishes_output_before_pausing() {
     let messages = stored_messages(&system, "inference-pause").await;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].text.as_deref(), Some("paused answer"));
+    let mut inference_finished = false;
+    while let Ok(event) = events.try_recv() {
+        if let AgentEvent::InferenceFinished { is_error } = event {
+            assert!(!is_error);
+            inference_finished = true;
+        }
+    }
+    assert!(inference_finished);
 }
 
 #[tokio::test]

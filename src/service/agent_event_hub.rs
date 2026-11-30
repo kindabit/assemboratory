@@ -66,7 +66,10 @@ pub enum AgentEvent {
         delta: ModelResponseDelta,
     },
     /// 推理结束，包含正常结束、异常终止或手动停止等各种情况
-    InferenceFinished,
+    InferenceFinished {
+        /// 是否因异常结束；正常结束和手动停止均为 false
+        is_error: bool,
+    },
 }
 
 const TOPIC_CAPACITY: usize = 1024;

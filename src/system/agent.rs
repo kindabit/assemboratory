@@ -8,6 +8,7 @@ use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
     ColumnTrait, EntityTrait, QueryFilter, TransactionError,
+    sea_query::Query,
 };
 use serde::Deserialize;
 use sha2::Digest;
@@ -324,37 +325,39 @@ impl System {
                     });
                 }
 
-                let inbox_ids: Vec<_> = entity::agent_inbox::Entity::find()
-                    .filter(entity::agent_inbox::Column::AgentId.eq(agent_id.as_str()))
-                    .all(transaction)
-                    .await?
-                    .into_iter()
-                    .map(|inbox| inbox.id)
-                    .collect();
-                if !inbox_ids.is_empty() {
-                    entity::agent_inbox_media::Entity::delete_many()
-                        .filter(entity::agent_inbox_media::Column::InboxId.is_in(inbox_ids))
-                        .exec(transaction)
-                        .await?;
-                }
+                entity::agent_inbox_media::Entity::delete_many()
+                    .filter(
+                        entity::agent_inbox_media::Column::InboxId.in_subquery(
+                            Query::select()
+                                .column(entity::agent_inbox::Column::Id)
+                                .from(entity::agent_inbox::Entity)
+                                .and_where(
+                                    entity::agent_inbox::Column::AgentId.eq(agent_id.as_str()),
+                                )
+                                .to_owned(),
+                        ),
+                    )
+                    .exec(transaction)
+                    .await?;
                 entity::agent_inbox::Entity::delete_many()
                     .filter(entity::agent_inbox::Column::AgentId.eq(agent_id.as_str()))
                     .exec(transaction)
                     .await?;
 
-                let message_ids: Vec<_> = entity::agent_message::Entity::find()
-                    .filter(entity::agent_message::Column::AgentId.eq(agent_id.as_str()))
-                    .all(transaction)
-                    .await?
-                    .into_iter()
-                    .map(|message| message.id)
-                    .collect();
-                if !message_ids.is_empty() {
-                    entity::agent_message_media::Entity::delete_many()
-                        .filter(entity::agent_message_media::Column::MessageId.is_in(message_ids))
-                        .exec(transaction)
-                        .await?;
-                }
+                entity::agent_message_media::Entity::delete_many()
+                    .filter(
+                        entity::agent_message_media::Column::MessageId.in_subquery(
+                            Query::select()
+                                .column(entity::agent_message::Column::Id)
+                                .from(entity::agent_message::Entity)
+                                .and_where(
+                                    entity::agent_message::Column::AgentId.eq(agent_id.as_str()),
+                                )
+                                .to_owned(),
+                        ),
+                    )
+                    .exec(transaction)
+                    .await?;
 
                 // 消息和异步工具执行相互引用，先断开消息侧的可空外键再按依赖顺序删除。
                 entity::agent_message::Entity::update_many()
@@ -908,6 +911,22 @@ mod tests {
         let system = System::new(&database_url(&directory)).await.unwrap();
         insert_agent(&system, "offline", false, AgentActorState::NoActor, false).await;
         insert_agent(&system, "running", true, AgentActorState::Running, false).await;
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                for (id, created_at) in [("offline", 1), ("running", 2)] {
+                    entity::agent::ActiveModel {
+                        id: Set(id.to_owned()),
+                        created_at: Set(created_at),
+                        ..Default::default()
+                    }
+                    .update(transaction)
+                    .await?;
+                }
+                Ok::<_, sea_orm::DbErr>(())
+            })
+            .await
+            .unwrap();
 
         assert!(matches!(
             system.delete_agent("offline").await,
@@ -928,6 +947,13 @@ mod tests {
 
         let agents = system.list_agents().await.unwrap();
         assert_eq!(agents.len(), 2);
+        assert_eq!(
+            agents
+                .iter()
+                .map(|agent| agent.id.as_str())
+                .collect::<Vec<_>>(),
+            ["running", "offline"]
+        );
         assert!(
             agents
                 .iter()

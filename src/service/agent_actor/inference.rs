@@ -136,7 +136,7 @@ pub(super) async fn drive_inference_request(
                     OperationCommandAction::Stop => {
                         set_actor_state(system, agent_id, AgentActorState::Stopping).await?;
                         drop(request);
-                        publish_agent_event(system, agent_id, AgentEvent::InferenceFinished).await?;
+                        publish_agent_event(system, agent_id, AgentEvent::InferenceFinished { is_error: false }).await?;
                         set_actor_state(system, agent_id, AgentActorState::Stopped).await?;
                         return Ok(Ok(AgentActorState::Stopped));
                     }
@@ -177,7 +177,12 @@ pub(super) async fn drive_inference_request(
         Err(error) => return finish_inference_with_error(system, agent_id, error).await,
     };
     persist_model_output(system, agent_id, output).await?;
-    publish_agent_event(system, agent_id, AgentEvent::InferenceFinished).await?;
+    publish_agent_event(
+        system,
+        agent_id,
+        AgentEvent::InferenceFinished { is_error: false },
+    )
+    .await?;
     if actor_state == AgentActorState::Pausing {
         set_actor_state(system, agent_id, AgentActorState::Paused).await?;
         Ok(Ok(AgentActorState::Paused))
@@ -191,7 +196,12 @@ async fn finish_inference_with_error(
     agent_id: &str,
     error: String,
 ) -> Result<Result<AgentActorState, String>, ActorFatalError> {
-    publish_agent_event(system, agent_id, AgentEvent::InferenceFinished).await?;
+    publish_agent_event(
+        system,
+        agent_id,
+        AgentEvent::InferenceFinished { is_error: true },
+    )
+    .await?;
     Ok(Err(error))
 }
 

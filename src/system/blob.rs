@@ -1,12 +1,44 @@
 use std::range::Range;
 
-use sea_orm::{EntityTrait, TransactionError};
+use sea_orm::{
+    ConnectionTrait, DbBackend, EntityTrait, FromQueryResult, Statement, TransactionError,
+};
 use thiserror::Error;
 
 use crate::{
     service::persistence::entity,
     system::{System, SystemShuttingDown},
 };
+
+#[derive(FromQueryResult)]
+struct MediaRange {
+    media_size: i64,
+    blob: Vec<u8>,
+}
+
+async fn query_media_range<C>(
+    connection: &C,
+    table: &str,
+    media_id: &str,
+    range: &Range<u64>,
+) -> Result<Option<MediaRange>, sea_orm::DbErr>
+where
+    C: ConnectionTrait,
+{
+    // SQLite 的 substr 从 1 开始计数。超出 i64 的区间必然无效，截断后的查询只用于读取媒体大小。
+    let start = i64::try_from(range.start.saturating_add(1)).unwrap_or(i64::MAX);
+    let length = i64::try_from(range.end.saturating_sub(range.start)).unwrap_or(i64::MAX);
+    let statement = Statement::from_sql_and_values(
+        DbBackend::Sqlite,
+        format!(
+            "SELECT length(blob) AS media_size, substr(blob, ?, ?) AS blob FROM {table} WHERE id = ?"
+        ),
+        [start.into(), length.into(), media_id.into()],
+    );
+    MediaRange::find_by_statement(statement)
+        .one(connection)
+        .await
+}
 
 impl System {
     /// 获取指定媒体文件的指定范围的二进制数据
@@ -19,22 +51,21 @@ impl System {
     ) -> Result<Vec<u8>, GetMediaError> {
         self.shutdown_guard()?;
         let media_id = media_id.to_owned();
-        let blob = self
+        let media = self
             .persistence
             .transaction(async |transaction| {
-                if let Some(media) =
-                    entity::agent_message_media::Entity::find_by_id(media_id.as_str())
-                        .one(transaction)
-                        .await?
+                if let Some(media) = query_media_range(
+                    transaction,
+                    "agent_message_media",
+                    media_id.as_str(),
+                    &range,
+                )
+                .await?
                 {
-                    return Ok(Some(media.blob));
+                    return Ok(Some(media));
                 }
 
-                let blob = entity::agent_inbox_media::Entity::find_by_id(media_id.as_str())
-                    .one(transaction)
-                    .await?
-                    .map(|media| media.blob);
-                Ok(blob)
+                query_media_range(transaction, "agent_inbox_media", media_id.as_str(), &range).await
             })
             .await
             .map_err(|error| match error {
@@ -44,18 +75,16 @@ impl System {
             })?
             .ok_or(GetMediaError::MediaNotFound { media_id })?;
 
-        let media_size = blob.len() as u64;
-        let invalid_range = || GetMediaError::InvalidRange {
-            start: range.start,
-            end: range.end,
-            media_size,
-        };
+        // SQLite length(blob) 的返回值是非负整数。
+        let media_size = media.media_size as u64;
         if range.start > range.end || range.end > media_size {
-            return Err(invalid_range());
+            return Err(GetMediaError::InvalidRange {
+                start: range.start,
+                end: range.end,
+                media_size,
+            });
         }
-        let start = usize::try_from(range.start).map_err(|_| invalid_range())?;
-        let end = usize::try_from(range.end).map_err(|_| invalid_range())?;
-        Ok(blob[start..end].to_vec())
+        Ok(media.blob)
     }
 
     /// 获取指定媒体文件的预览的二进制数据
@@ -280,6 +309,16 @@ mod tests {
                 end: 7,
                 media_size: 6
             })
+        ));
+        assert!(matches!(
+            system
+                .get_media("message-media", range(u64::MAX - 1, u64::MAX))
+                .await,
+            Err(GetMediaError::InvalidRange {
+                start,
+                end,
+                media_size: 6
+            }) if start == u64::MAX - 1 && end == u64::MAX
         ));
         assert!(matches!(
             system.get_media("missing", range(0, 0)).await,
