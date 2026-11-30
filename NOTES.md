@@ -9,5 +9,3 @@ agent 管理
     - agent 历史、监听 agent 事件 # 已完成
     - agent 列表、监听服务器事件 # 已完成
 启动时自动恢复 # 已完成
-
-注： message_agent 没有接受预览图

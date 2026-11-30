@@ -460,6 +460,7 @@ async fn message_agent_spawns_actor_and_releases_it_after_request_failure() {
                 text: "hello".to_owned(),
                 media_list: Vec::new(),
             },
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -549,6 +550,7 @@ async fn residual_pause_survives_respawn_and_resume_merges_inbox() {
                 text: "wait for resume".to_owned(),
                 media_list: Vec::new(),
             },
+            Vec::new(),
         )
         .await
         .unwrap();

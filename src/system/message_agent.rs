@@ -21,11 +21,21 @@ impl System {
     ///
     /// 若指定 Agent 存在且不处于归档状态，则向指定 Agent 的 inbox 插入一条用户消息。
     /// 然后，若该 Agent 的 Actor 离线，则尝试启动该 Agent 的 Actor ，同一时刻一个 Agent 只能有一个在线的 Actor 。
+    ///
+    /// `previews` 必须与 `user_message.media_list` 等长并按位置对应，`None` 表示对应媒体没有预览。
     pub async fn message_agent(
         &self,
         agent_id: &str,
         user_message: AbstractUserMessage,
+        previews: Vec<Option<Vec<u8>>>,
     ) -> Result<(), MessageAgentError> {
+        if previews.len() != user_message.media_list.len() {
+            return Err(MessageAgentError::PreviewCountMismatch {
+                expected: user_message.media_list.len(),
+                actual: previews.len(),
+            });
+        }
+
         // Agent 锁串行化 inbox 写入和 actor_running 抢占；事件锁保证事件顺序与事务提交顺序一致。
         let _locks = self
             .locks
@@ -71,14 +81,15 @@ impl System {
                 .await?;
 
                 let mut media_models = Vec::with_capacity(media_list.len());
-                for (position, media) in media_list.into_iter().enumerate() {
+                for (position, (media, preview)) in media_list.into_iter().zip(previews).enumerate()
+                {
                     let model = entity::agent_inbox_media::ActiveModel {
                         id: Set(uuid::Uuid::new_v4().to_string()),
                         inbox_id: Set(inbox.id),
                         position: Set(position as i64),
                         mime: Set(media.mime),
                         blob: Set(media.blob),
-                        preview_blob: Set(None),
+                        preview_blob: Set(preview),
                     }
                     .insert(transaction)
                     .await?;
@@ -166,6 +177,8 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum MessageAgentError {
+    #[error("preview count {actual} does not match media count {expected}")]
+    PreviewCountMismatch { expected: usize, actual: usize },
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is archived")]
@@ -176,4 +189,163 @@ pub enum MessageAgentError {
     FailToPublishAgentEvent(#[from] PublishError),
     #[error(transparent)]
     FailToSpawnAgentActor(#[from] SpawnAgentActorError),
+}
+
+#[cfg(test)]
+mod tests {
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, QueryOrder};
+
+    use super::MessageAgentError;
+    use crate::{
+        service::{
+            agent_actor::AgentActorState,
+            agent_event_hub::AgentEvent,
+            persistence::entity,
+            provider_store::types::{Format, Preset},
+        },
+        system::System,
+        types::{AbstractMedia, AbstractUserMessage},
+    };
+
+    async fn system_with_running_agent() -> (tempfile::TempDir, System) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory
+            .path()
+            .join("message_agent.sqlite")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let system = System::new(&format!("sqlite://{path}?mode=rwc"))
+            .await
+            .unwrap();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set("agent".to_owned()),
+                    name: Set("test agent".to_owned()),
+                    provider_id: Set("unused".to_owned()),
+                    model_id: Set("unused".to_owned()),
+                    format: Set(Format::OpenAIChatCompletions.to_string()),
+                    preset: Set(Preset::Off.to_string()),
+                    network_parameter: Set(serde_json::json!({
+                        "connection_timeout": 1000,
+                        "streaming_first_token_timeout": 1000,
+                        "streaming_sse_timeout": 1000,
+                        "non_streaming_response_timeout": 1000
+                    })),
+                    key_ref: Set("unused".to_owned()),
+                    actor_running: Set(true),
+                    archived: Set(false),
+                    actor_state: Set(AgentActorState::Running.to_string()),
+                    error: Set(None),
+                    created_at: Set(0),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+        system
+            .agent_event_hub()
+            .create_topic("agent")
+            .await
+            .unwrap();
+        (directory, system)
+    }
+
+    #[tokio::test]
+    async fn stores_previews_and_reports_them_in_the_inbox_event() {
+        let (_directory, system) = system_with_running_agent().await;
+        let mut events = system.agent_event_hub().subscribe("agent").await.unwrap();
+
+        system
+            .message_agent(
+                "agent",
+                AbstractUserMessage {
+                    text: "media".to_owned(),
+                    media_list: vec![
+                        AbstractMedia {
+                            mime: "image/png".to_owned(),
+                            blob: vec![1],
+                        },
+                        AbstractMedia {
+                            mime: "image/jpeg".to_owned(),
+                            blob: vec![2],
+                        },
+                    ],
+                },
+                vec![Some(vec![9, 8]), None],
+            )
+            .await
+            .unwrap();
+
+        let media = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox_media::Entity::find()
+                    .order_by_asc(entity::agent_inbox_media::Column::Position)
+                    .all(transaction)
+                    .await
+            })
+            .await
+            .unwrap();
+        assert_eq!(media.len(), 2);
+        assert_eq!(media[0].preview_blob, Some(vec![9, 8]));
+        assert_eq!(media[1].preview_blob, None);
+
+        let AgentEvent::NewInbox { inbox } = events.try_recv().unwrap() else {
+            panic!("expected a new inbox event");
+        };
+        assert_eq!(
+            inbox
+                .medias
+                .iter()
+                .map(|media| media.has_preview)
+                .collect::<Vec<_>>(),
+            vec![true, false]
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_preview_count_mismatch_without_writing() {
+        let (_directory, system) = system_with_running_agent().await;
+
+        assert!(matches!(
+            system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: "media".to_owned(),
+                        media_list: vec![AbstractMedia {
+                            mime: "image/png".to_owned(),
+                            blob: vec![1],
+                        }],
+                    },
+                    Vec::new(),
+                )
+                .await,
+            Err(MessageAgentError::PreviewCountMismatch {
+                expected: 1,
+                actual: 0
+            })
+        ));
+
+        let counts = system
+            .persistence()
+            .transaction(async |transaction| {
+                Ok::<_, sea_orm::DbErr>((
+                    entity::agent_inbox::Entity::find()
+                        .all(transaction)
+                        .await?
+                        .len(),
+                    entity::agent_inbox_media::Entity::find()
+                        .all(transaction)
+                        .await?
+                        .len(),
+                ))
+            })
+            .await
+            .unwrap();
+        assert_eq!(counts, (0, 0));
+    }
 }
