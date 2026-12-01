@@ -3,6 +3,7 @@ use sea_orm::{
     ActiveValue::{NotSet, Set},
     ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionError,
 };
+use serde::Deserialize;
 use sha2::Digest;
 use thiserror::Error;
 
@@ -19,6 +20,7 @@ use crate::{
     system::{System, SystemLockRequest, SystemShuttingDown},
 };
 
+#[derive(Deserialize)]
 pub struct UpsertAgentPresetParameter {
     pub name: String,
     pub description: String,

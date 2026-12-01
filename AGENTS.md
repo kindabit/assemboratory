@@ -6,6 +6,9 @@
 # 项目结构
 
 src/
+    entrance/
+        http/
+        http.rs # http 接口
     service/
         agent_actor/
         persistence/
@@ -22,6 +25,7 @@ src/
         server_event_hub.rs # 单 topic “服务端 -> 客户端”服务器事件广播
         tool_store.rs # 工具清单与工具调用
     system/
+        accepted_request.rs # 请求去重
         agent_preset.rs # Agent Preset 的增删改查
         agent.rs # Agent 创建、归档、解除归档和删除
         blob.rs # 二进制媒体文件及预览下载
@@ -30,7 +34,6 @@ src/
         listen_server_event.rs # 监听服务器事件、获取 Agent 列表
         message_agent.rs # 向 Agent 发送消息与启动 Actor
         provider.rs # Provider 元数据获取
-        shutdown.rs # 优雅关机（私有方法）
     entrance.rs
     lib.rs
     logging.rs

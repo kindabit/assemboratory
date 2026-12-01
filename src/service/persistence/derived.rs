@@ -42,6 +42,7 @@ impl From<entity::agent::Model> for AgentSanitized {
     }
 }
 
+#[derive(Serialize)]
 pub struct AgentPresetSanitized {
     pub name: String,
     pub description: String,

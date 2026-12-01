@@ -3,12 +3,13 @@ use std::{
     sync::Arc,
 };
 
+use serde::Deserialize;
 use thiserror::Error;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 const COMMAND_QUEUE_CAPACITY: usize = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum AgentCommand {
     Pause,
     Stop,
