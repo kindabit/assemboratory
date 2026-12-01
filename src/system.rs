@@ -1,3 +1,7 @@
+//! 关于 System 的备忘
+//!
+//! 公开接口都需要调用 [`System::shutdown_guard`]
+
 pub mod agent;
 pub mod agent_preset;
 pub mod message_agent;
@@ -6,6 +10,7 @@ pub mod listen_agent_event;
 pub mod listen_server_event;
 pub mod blob;
 pub mod provider;
+pub mod accepted_request;
 
 use std::sync::Arc;
 
