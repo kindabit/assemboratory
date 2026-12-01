@@ -2,15 +2,15 @@
 //!
 //! 公开接口都需要调用 [`System::shutdown_guard`]
 
+pub mod accepted_request;
 pub mod agent;
 pub mod agent_preset;
-pub mod message_agent;
+pub mod blob;
 pub mod command_agent;
 pub mod listen_agent_event;
 pub mod listen_server_event;
-pub mod blob;
+pub mod message_agent;
 pub mod provider;
-pub mod accepted_request;
 
 use std::sync::Arc;
 
@@ -608,7 +608,11 @@ mod tests {
         assert_shutting_down(system.get_agent_history("agent", 0).await);
         assert_shutting_down(system.listen_server_event().await);
         assert_shutting_down(system.list_agents().await);
-        assert_shutting_down(system.get_media("media", (0..0).into()).await);
+        assert_shutting_down(
+            system
+                .get_media("media", crate::system::blob::RequestedMediaRange::Full)
+                .await,
+        );
         assert_shutting_down(system.get_preview("media").await);
 
         assert!(!shutdown_task.is_finished());

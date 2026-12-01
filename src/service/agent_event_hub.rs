@@ -101,7 +101,10 @@ impl AgentEventHub {
         self.topics.write().await.remove(agent_id);
     }
 
-    pub async fn subscribe(&self, agent_id: &str) -> Result<broadcast::Receiver<AgentEvent>, SubscribeError> {
+    pub async fn subscribe(
+        &self,
+        agent_id: &str,
+    ) -> Result<broadcast::Receiver<AgentEvent>, SubscribeError> {
         if let Some(sender) = self.topics.read().await.get(agent_id) {
             Ok(sender.subscribe())
         } else {
@@ -115,7 +118,11 @@ impl AgentEventHub {
         self.topics.write().await.clear();
     }
 
-    pub async fn publish(&self, agent_id: &str, agent_event: AgentEvent) -> Result<(), PublishError> {
+    pub async fn publish(
+        &self,
+        agent_id: &str,
+        agent_event: AgentEvent,
+    ) -> Result<(), PublishError> {
         if let Some(sender) = self.topics.read().await.get(agent_id) {
             // 我们不关心消息是否有接收者
             let _ = sender.send(agent_event);

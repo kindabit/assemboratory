@@ -1,8 +1,15 @@
 {
     "cSpell.words": [
         "assemboratory",
+        "chrono",
         "commandcode",
         "deepseek",
-        "deque"
+        "deque",
+        "leptos",
+        "reqwest",
+        "rustls",
+        "serde",
+        "sqlx",
+        "thiserror"
     ]
 }

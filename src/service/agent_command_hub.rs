@@ -61,12 +61,12 @@ impl AgentCommandHub {
     }
 
     pub async fn push(&self, agent_id: &str, command: AgentCommand) -> Result<(), PushError> {
-        let queue = self
-            .queue(agent_id)
-            .await
-            .ok_or_else(|| PushError::AgentCommandQueueNotExist {
-                agent_id: agent_id.to_owned(),
-            })?;
+        let queue =
+            self.queue(agent_id)
+                .await
+                .ok_or_else(|| PushError::AgentCommandQueueNotExist {
+                    agent_id: agent_id.to_owned(),
+                })?;
         queue.push(agent_id, command).await
     }
 }

@@ -2,7 +2,7 @@ pub mod types;
 
 use thiserror::Error;
 
-use crate::service::provider_store::types::{Format, Model, Preset, Provider};
+use crate::service::provider_store::types::{Format, Modality, Model, Preset, Provider};
 
 pub struct ProviderStore {
     providers: Vec<Provider>,
@@ -54,12 +54,55 @@ impl ProviderStore {
         }
         Ok((provider, model))
     }
+
+    pub fn validate_input_modality(
+        &self,
+        provider_id: &str,
+        model_id: &str,
+        mime: &str,
+    ) -> Result<(), ValidateInputModalityError> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .ok_or_else(|| ValidateInputModalityError::UnknownProvider {
+                provider_id: provider_id.to_owned(),
+            })?;
+        let model = provider.get_model_by_id(model_id).ok_or_else(|| {
+            ValidateInputModalityError::UnknownModel {
+                provider_id: provider_id.to_owned(),
+                model_id: model_id.to_owned(),
+            }
+        })?;
+        let supported = Modality::from_media_mime(mime)
+            .is_some_and(|modality| model.input_modalities().contains(&modality));
+        if !supported {
+            return Err(ValidateInputModalityError::UnsupportedMedia {
+                model_id: model.id().to_owned(),
+                mime: mime.to_owned(),
+            });
+        }
+        Ok(())
+    }
 }
 
 pub fn create_provider_store() -> ProviderStore {
     ProviderStore::new(vec![Provider::new(include_str!(
         "./provider_store/data/commandcode.json"
     ))])
+}
+
+#[derive(Clone, Debug, Error)]
+pub enum ValidateInputModalityError {
+    #[error("unknown provider {provider_id}")]
+    UnknownProvider { provider_id: String },
+    #[error("unknown model {model_id} of provider {provider_id}")]
+    UnknownModel {
+        provider_id: String,
+        model_id: String,
+    },
+    #[error("model {model_id} does not support media with MIME {mime:?}")]
+    UnsupportedMedia { model_id: String, mime: String },
 }
 
 #[derive(Error, Debug)]

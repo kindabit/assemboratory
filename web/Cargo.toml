@@ -1,0 +1,56 @@
+[package]
+name = "assemboratory-web"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+console_error_panic_hook = "0.1"
+futures-channel = "0.3"
+futures-util = "0.3"
+gloo-timers = { version = "0.3", features = ["futures"] }
+js-sys = "0.3"
+leptos = { version = "0.8.16", features = ["csr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+send_wrapper = "0.6"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+wasm-streams = "0.7"
+web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "CharacterData",
+    "ClipboardEvent",
+    "Crypto",
+    "DataTransfer",
+    "Document",
+    "DomTokenList",
+    "Element",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "FormData",
+    "Headers",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlImageElement",
+    "HtmlInputElement",
+    "HtmlSelectElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "Location",
+    "Node",
+    "ReadableStream",
+    "Request",
+    "RequestInit",
+    "Response",
+    "Storage",
+    "Text",
+    "Url",
+    "Window",
+] }

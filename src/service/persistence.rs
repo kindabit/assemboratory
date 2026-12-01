@@ -1,5 +1,5 @@
-pub mod entity;
 pub mod derived;
+pub mod entity;
 
 use std::{str::FromStr, time::Duration};
 

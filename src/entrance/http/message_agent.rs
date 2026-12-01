@@ -7,6 +7,7 @@ use axum::{
 use super::common::{HttpError, RequestId, execute_mutation};
 use crate::{
     System,
+    system::message_agent::MessageAgentError,
     types::{AbstractMedia, AbstractUserMessage},
 };
 
@@ -96,7 +97,10 @@ pub async fn message_agent(
                 )
                 .await
                 .map(|()| StatusCode::NO_CONTENT)
-                .map_err(HttpError::internal)
+                .map_err(|error| match error {
+                    MessageAgentError::InvalidInputModality(_) => HttpError::bad_request(error),
+                    _ => HttpError::internal(error),
+                })
         },
     )
     .await

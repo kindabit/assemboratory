@@ -6,23 +6,14 @@ use serde_json::{Map, Value, json};
 use crate::{
     service::{
         provider::CreateStreamRequestError,
-        provider_store::types::{
-            Model,
-            ModelTag,
-            Preset
-        },
-        tool_store::ToolStore
+        provider_store::types::{Model, ModelTag, Preset},
+        tool_store::ToolStore,
     },
     types::{
-        AbstractCotMessage,
-        AbstractMedia,
-        AbstractMessage,
-        AbstractOutputMessage,
-        AbstractSystemMessage,
-        AbstractToolCallMessage,
-        AbstractToolResultMessage,
-        AbstractUserMessage
-    }
+        AbstractCotMessage, AbstractMedia, AbstractMessage, AbstractOutputMessage,
+        AbstractSystemMessage, AbstractToolCallMessage, AbstractToolResultMessage,
+        AbstractUserMessage,
+    },
 };
 
 /// 连续 Cot、Output 和 ToolCall 会合并成一条 assistant 消息，其他消息的相对顺序保持不变
@@ -113,7 +104,8 @@ pub(super) fn build_request_body(
         );
     }
 
-    let tools = tool_store.definitions()
+    let tools = tool_store
+        .definitions()
         .iter()
         .map(|tool| {
             json!({
@@ -136,9 +128,7 @@ pub(super) fn build_request_body(
 ///
 /// 忽略尾部 System 后必须以 User 或 ToolResult 结束，每个 ToolCall 必须
 /// 按声明顺序得到紧邻的 ToolResult，且结果发送期间不能插入 assistant 内容或新调用
-fn validate_message_sequence(
-    messages: &[AbstractMessage],
-) -> Result<(), CreateStreamRequestError> {
+fn validate_message_sequence(messages: &[AbstractMessage]) -> Result<(), CreateStreamRequestError> {
     if !matches!(
         messages
             .iter()
@@ -215,9 +205,7 @@ fn validate_message_sequence(
     Ok(())
 }
 
-fn invalid_message_sequence(
-    reason: impl Into<String>,
-) -> CreateStreamRequestError {
+fn invalid_message_sequence(reason: impl Into<String>) -> CreateStreamRequestError {
     CreateStreamRequestError::InvalidMessageSequence {
         reason: reason.into(),
     }
@@ -277,12 +265,10 @@ fn build_content(
             ModelTag::LingFlash => false,
         };
         if !supported {
-            return Err(
-                CreateStreamRequestError::UnsupportedMedia {
-                    model: model.id().to_string(),
-                    mime: media.mime,
-                },
-            );
+            return Err(CreateStreamRequestError::UnsupportedMedia {
+                model: model.id().to_string(),
+                mime: media.mime,
+            });
         }
 
         parts.push(json!({
@@ -322,12 +308,10 @@ fn apply_preset(
         _ => false,
     };
     if !supported {
-        return Err(
-            CreateStreamRequestError::UnsupportedPreset {
-                model: model.id().to_string(),
-                preset,
-            },
-        );
+        return Err(CreateStreamRequestError::UnsupportedPreset {
+            model: model.id().to_string(),
+            preset,
+        });
     }
 
     body.insert("reasoning_effort".to_string(), json!(reasoning_effort));

@@ -1,39 +1,39 @@
 use axum::{
-    Json,
     body::Bytes,
-    extract::State,
-    http::{StatusCode, header},
+    extract::{Path, State},
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde::Deserialize;
 
 use super::super::common::{HttpError, execute};
-use crate::System;
+use crate::{System, system::blob::GetPreviewError};
 
-#[derive(Deserialize)]
-pub struct GetPreviewRequest {
-    media_id: String,
-}
-
+/// 可直接用于 `<img src>` 的 WebP 预览；没有预览时返回 204。
 #[axum::debug_handler]
 pub async fn get_preview(
     State(system): State<System>,
-    Json(request): Json<GetPreviewRequest>,
+    Path(media_id): Path<String>,
 ) -> Result<Response, HttpError> {
     execute(async move {
-        system
-            .get_preview(&request.media_id)
+        let preview = system
+            .get_preview(&media_id)
             .await
-            .map(|preview| match preview {
-                Some(preview) => (
-                    StatusCode::OK,
-                    [(header::CONTENT_TYPE, "image/webp")],
-                    Bytes::from(preview),
-                )
-                    .into_response(),
-                None => StatusCode::NO_CONTENT.into_response(),
-            })
-            .map_err(HttpError::internal)
+            .map_err(|error| match error {
+                GetPreviewError::MediaNotFound { .. } => HttpError::not_found(error),
+                _ => HttpError::internal(error),
+            })?;
+        let Some(preview) = preview else {
+            return Ok(StatusCode::NO_CONTENT.into_response());
+        };
+
+        let mut response = (StatusCode::OK, Bytes::from(preview)).into_response();
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=31536000, immutable"),
+        );
+        Ok(response)
     })
     .await
 }

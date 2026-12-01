@@ -3,7 +3,14 @@ use std::time::Duration;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde_json::Value;
 
-use crate::{service::{provider::{CreateStreamRequestError, ModelResponseStream}, provider_store::types::{Format, Model, Preset, Provider, ProviderTag}, tool_store::ToolStore}, types::{AbstractMessage, NetworkParameter}};
+use crate::{
+    service::{
+        provider::{CreateStreamRequestError, ModelResponseStream},
+        provider_store::types::{Format, Model, Preset, Provider, ProviderTag},
+        tool_store::ToolStore,
+    },
+    types::{AbstractMessage, NetworkParameter},
+};
 
 mod sse_decoder;
 
@@ -94,10 +101,7 @@ async fn read_response_body(
         .map_err(|error| map_transport_error(error, &endpoint))
 }
 
-fn map_transport_error(
-    error: reqwest::Error,
-    endpoint: &str,
-) -> CreateStreamRequestError {
+fn map_transport_error(error: reqwest::Error, endpoint: &str) -> CreateStreamRequestError {
     if error.is_timeout() {
         CreateStreamRequestError::RequestTimeout
     } else {

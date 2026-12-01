@@ -8,25 +8,15 @@ use thiserror::Error;
 use crate::{
     service::{
         provider_store::{
-            ProviderStore,
-            ValidateQuadError,
-            types::{
-                Format,
-                Preset
-            }
+            ProviderStore, ValidateQuadError,
+            types::{Format, Preset},
         },
-        tool_store::ToolStore
+        tool_store::ToolStore,
     },
     types::{
-        AbstractCotMessage,
-        AbstractMessage,
-        AbstractOutputMessage,
-        AbstractToolCallMessage,
-        ModelResponse,
-        ModelResponseDelta,
-        ModelResponseSnapshot,
-        NetworkParameter
-    }
+        AbstractCotMessage, AbstractMessage, AbstractOutputMessage, AbstractToolCallMessage,
+        ModelResponse, ModelResponseDelta, ModelResponseSnapshot, NetworkParameter,
+    },
 };
 
 pub struct RequestParameterBundle {
@@ -40,11 +30,7 @@ pub struct RequestParameterBundle {
 }
 
 type ModelResponseStream = Pin<
-    Box<
-        dyn Stream<Item = Result<ModelResponseDelta, CreateStreamRequestError>>
-            + Send
-            + 'static,
-    >,
+    Box<dyn Stream<Item = Result<ModelResponseDelta, CreateStreamRequestError>> + Send + 'static>,
 >;
 
 pub struct StreamRequest {
@@ -76,10 +62,8 @@ impl StreamRequest {
                 // 使用可失败的容量预留，把异常大的远端索引转换为错误，避免容量溢出导致 panic。
                 tool_calls
                     .try_reserve(new_len - tool_calls.len())
-                    .map_err(|_| {
-                        StreamRequestNextError::InvalidToolCallIndex {
-                            index: index.to_string(),
-                        }
+                    .map_err(|_| StreamRequestNextError::InvalidToolCallIndex {
+                        index: index.to_string(),
                     })?;
                 tool_calls.resize_with(new_len, || AbstractToolCallMessage {
                     id: String::new(),
@@ -92,18 +76,37 @@ impl StreamRequest {
         }
 
         // 将一个流式响应增量合并进当前快照
-        let mut accumulate = |delta: ModelResponseDelta| -> Result<ModelResponseDelta, StreamRequestNextError> {
-            match &delta {
-                ModelResponseDelta::Cot(AbstractCotMessage { text }) => self.snapshot.cot.text.push_str(text),
-                ModelResponseDelta::Output(AbstractOutputMessage { text }) => self.snapshot.output.text.push_str(text),
-                ModelResponseDelta::ToolCallId { index, text } => tool_call_mut(&mut self.snapshot.tool_calls, *index)?.id.push_str(text),
-                ModelResponseDelta::ToolCallName { index, text } => tool_call_mut(&mut self.snapshot.tool_calls, *index)?.name.push_str(text),
-                ModelResponseDelta::ToolCallArguments { index, text } => tool_call_mut(&mut self.snapshot.tool_calls, *index)?.arguments.push_str(text),
-                ModelResponseDelta::Usage(usage) => self.snapshot.usage = Some(usage.clone()),
-                ModelResponseDelta::Finish(finish_reason) => self.snapshot.finish_reason = Some(finish_reason.clone()),
-            }
-            Ok(delta)
-        };
+        let mut accumulate =
+            |delta: ModelResponseDelta| -> Result<ModelResponseDelta, StreamRequestNextError> {
+                match &delta {
+                    ModelResponseDelta::Cot(AbstractCotMessage { text }) => {
+                        self.snapshot.cot.text.push_str(text)
+                    }
+                    ModelResponseDelta::Output(AbstractOutputMessage { text }) => {
+                        self.snapshot.output.text.push_str(text)
+                    }
+                    ModelResponseDelta::ToolCallId { index, text } => {
+                        tool_call_mut(&mut self.snapshot.tool_calls, *index)?
+                            .id
+                            .push_str(text)
+                    }
+                    ModelResponseDelta::ToolCallName { index, text } => {
+                        tool_call_mut(&mut self.snapshot.tool_calls, *index)?
+                            .name
+                            .push_str(text)
+                    }
+                    ModelResponseDelta::ToolCallArguments { index, text } => {
+                        tool_call_mut(&mut self.snapshot.tool_calls, *index)?
+                            .arguments
+                            .push_str(text)
+                    }
+                    ModelResponseDelta::Usage(usage) => self.snapshot.usage = Some(usage.clone()),
+                    ModelResponseDelta::Finish(finish_reason) => {
+                        self.snapshot.finish_reason = Some(finish_reason.clone())
+                    }
+                }
+                Ok(delta)
+            };
 
         match self.stream.next().await {
             Some(item) => match item {
@@ -127,7 +130,8 @@ impl StreamRequest {
             usage,
         } = self.snapshot;
 
-        let finish_reason = finish_reason.ok_or(StreamRequestIntoResponseError::FinishReasonIncomplete)?;
+        let finish_reason =
+            finish_reason.ok_or(StreamRequestIntoResponseError::FinishReasonIncomplete)?;
         let usage = usage.ok_or(StreamRequestIntoResponseError::UsageIncomplete)?;
 
         Ok(ModelResponse {
@@ -158,12 +162,16 @@ pub(crate) fn stream_request_for_test(
     }
 }
 
-pub async fn create_stream_request(parameter: RequestParameterBundle, tool_store: &ToolStore, provider_store: &ProviderStore) -> Result<StreamRequest, CreateStreamRequestError> {
+pub async fn create_stream_request(
+    parameter: RequestParameterBundle,
+    tool_store: &ToolStore,
+    provider_store: &ProviderStore,
+) -> Result<StreamRequest, CreateStreamRequestError> {
     let (provider, model) = provider_store.validate_quad(
         &parameter.provider_id,
         &parameter.model_id,
         parameter.format,
-        parameter.preset
+        parameter.preset,
     )?;
     let stream = create_model_response_stream::create_model_response_stream(
         provider,
@@ -173,17 +181,22 @@ pub async fn create_stream_request(parameter: RequestParameterBundle, tool_store
         parameter.preset,
         &parameter.key,
         parameter.messages,
-        &parameter.network_parameter
-    ).await?;
+        &parameter.network_parameter,
+    )
+    .await?;
     Ok(StreamRequest {
         stream,
         snapshot: ModelResponseSnapshot {
-            output: AbstractOutputMessage { text: String::new() },
-            cot: AbstractCotMessage { text: String::new() },
+            output: AbstractOutputMessage {
+                text: String::new(),
+            },
+            cot: AbstractCotMessage {
+                text: String::new(),
+            },
             tool_calls: Vec::new(),
             finish_reason: None,
-            usage: None
-        }
+            usage: None,
+        },
     })
 }
 
@@ -200,33 +213,17 @@ pub enum CreateStreamRequestError {
     #[error("connection error: {url}")]
     ConnectionError { url: String },
     #[error("missing endpoint, provider: {provider_id}, format: {format:?}")]
-    MissingEndpoint {
-        provider_id: String,
-        format: Format,
-    },
+    MissingEndpoint { provider_id: String, format: Format },
     #[error("invalid message sequence: {reason}")]
-    InvalidMessageSequence {
-        reason: String,
-    },
+    InvalidMessageSequence { reason: String },
     #[error("unsupported media, model: {model}, mime: {mime}")]
-    UnsupportedMedia {
-        model: String,
-        mime: String,
-    },
+    UnsupportedMedia { model: String, mime: String },
     #[error("unsupported preset, model: {model}, preset: {preset:?}")]
-    UnsupportedPreset {
-        model: String,
-        preset: Preset,
-    },
+    UnsupportedPreset { model: String, preset: Preset },
     #[error("http status error, status code: {status_code}, body: {body}")]
-    HttpStatusError {
-        status_code: u16,
-        body: String,
-    },
+    HttpStatusError { status_code: u16, body: String },
     #[error("invalid response: {message}")]
-    InvalidResponse {
-        message: String,
-    },
+    InvalidResponse { message: String },
 }
 
 #[derive(Error, Debug)]
@@ -234,9 +231,7 @@ pub enum StreamRequestNextError {
     #[error(transparent)]
     CreateStreamRequestError(CreateStreamRequestError),
     #[error("invalid tool call index")]
-    InvalidToolCallIndex {
-        index: String,
-    },
+    InvalidToolCallIndex { index: String },
 }
 
 #[derive(Error, Debug)]

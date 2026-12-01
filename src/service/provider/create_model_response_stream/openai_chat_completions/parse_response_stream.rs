@@ -3,7 +3,13 @@ use std::time::Duration;
 use futures_util::{StreamExt, TryStreamExt};
 use serde::Deserialize;
 
-use crate::{service::{provider::ModelResponseStream, provider_store::types::Model}, types::{AbstractCotMessage, AbstractOutputMessage, ModelResponseDelta, ModelResponseUsage, NetworkParameter}};
+use crate::{
+    service::{provider::ModelResponseStream, provider_store::types::Model},
+    types::{
+        AbstractCotMessage, AbstractOutputMessage, ModelResponseDelta, ModelResponseUsage,
+        NetworkParameter,
+    },
+};
 
 use super::{
     super::sse_decoder::{SseDecoder, SseEvent},
@@ -34,12 +40,10 @@ pub(super) async fn parse_response_stream(
         Duration::from_millis(network_parameter.streaming_first_token_timeout);
     if !status.is_success() {
         let body = read_response_body(reqwest_response, Some(first_token_timeout)).await?;
-        return Err(
-            CreateStreamRequestError::HttpStatusError {
-                status_code: status.as_u16(),
-                body: String::from_utf8_lossy(&body).into_owned(),
-            },
-        );
+        return Err(CreateStreamRequestError::HttpStatusError {
+            status_code: status.as_u16(),
+            body: String::from_utf8_lossy(&body).into_owned(),
+        });
     }
 
     let state = ResponseStreamState {
@@ -131,11 +135,10 @@ fn parse_response_data(
     model: &Model,
     data: &str,
 ) -> Result<Vec<ModelResponseDelta>, CreateStreamRequestError> {
-    let completion: RawStreamCompletion = serde_json::from_str(data).map_err(|error| {
-        CreateStreamRequestError::InvalidResponse {
+    let completion: RawStreamCompletion =
+        serde_json::from_str(data).map_err(|error| CreateStreamRequestError::InvalidResponse {
             message: format!("failed to decode chat completion chunk: {error}"),
-        }
-    })?;
+        })?;
     let mut deltas = Vec::new();
 
     if let Some(choice) = completion.choices.into_iter().next() {
@@ -151,11 +154,9 @@ fn parse_response_data(
             if let Some(kind) = tool_call.kind
                 && kind != "function"
             {
-                return Err(
-                    CreateStreamRequestError::InvalidResponse {
-                        message: format!("unsupported tool call type: {kind}"),
-                    },
-                );
+                return Err(CreateStreamRequestError::InvalidResponse {
+                    message: format!("unsupported tool call type: {kind}"),
+                });
             }
 
             if let Some(text) = tool_call.id {
@@ -197,9 +198,7 @@ fn parse_response_data(
 }
 
 /// 将 SSE 解码器的 UTF-8 错误转换为统一响应错误
-fn invalid_sse_utf8(
-    error: std::string::FromUtf8Error,
-) -> CreateStreamRequestError {
+fn invalid_sse_utf8(error: std::string::FromUtf8Error) -> CreateStreamRequestError {
     CreateStreamRequestError::InvalidResponse {
         message: format!("SSE stream is not valid UTF-8: {error}"),
     }

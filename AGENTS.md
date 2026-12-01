@@ -41,3 +41,33 @@ src/
     service.rs
     system.rs
     types.rs # 暂不归类的类型
+web/ # leptos + trunk
+
+## 宏观职责划分
+
+软件总入口：
+- src/main.rs
+- src/lib.rs
+
+附属设施：
+- src/logging.rs
+
+软件功能核心：
+- src/types.rs
+- src/system.rs, src/system/
+- src/service.rs, src/service/
+
+接口层：
+- src/entrance.rs, src/entrance/
+
+http 接口层：
+- src/entrance/http.rs, src/entrance/http/, web/
+
+# 环境变量
+
+ASSEMBORATORY_DATABASE_URL 覆盖默认数据库文件路径
+ASSEMBORATORY_HTTP_ADDR 覆盖监听 ip 和端口
+
+# 备忘
+
+/blob/get-media 是 get 接口，支持 byte range

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#171a1f" />
+    <meta name="description" content="Assemboratory — 多 Agent 并行工作台" />
+    <title>Assemboratory · Agent 工作台</title>
+    <link data-trunk rel="css" href="styles.css" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%23d96c47%22/><path d=%22M18 44 30 18h5l12 26h-8l-2-6H27l-2 6zm11-12h6l-3-8z%22 fill=%22white%22/></svg>" />
+  </head>
+  <body>
+    <noscript>此工作台需要启用 JavaScript 和 WebAssembly。</noscript>
+    <script type="module">
+      // Keep the initial paint intentional while the WASM bundle loads.
+      document.documentElement.classList.add("wasm-loading");
+    </script>
+  </body>
+</html>

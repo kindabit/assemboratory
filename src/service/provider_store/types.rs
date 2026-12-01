@@ -76,12 +76,27 @@ impl Preset {
 }
 
 /// 模型能够接受的输入模态和模型的输出模态
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Modality {
     Text,
     Image,
     Video,
     Audio,
+}
+
+impl Modality {
+    /// Text 表示提示词能力，不表示接受文本文件作为媒体附件。
+    pub fn from_media_mime(mime: &str) -> Option<Self> {
+        if mime.starts_with("image/") {
+            Some(Self::Image)
+        } else if mime.starts_with("video/") {
+            Some(Self::Video)
+        } else if mime.starts_with("audio/") {
+            Some(Self::Audio)
+        } else {
+            None
+        }
+    }
 }
 
 impl Modality {

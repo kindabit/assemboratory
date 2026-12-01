@@ -1,5 +1,5 @@
 [workspace]
-members = []
+members = ["web"]
 default-members = ["."]
 
 [package]
@@ -36,3 +36,9 @@ uuid = { version = "1.29.2", features = ["v4", "serde"] }
 http-body-util = "0.1"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"

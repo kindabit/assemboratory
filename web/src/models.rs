@@ -1,0 +1,336 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Format {
+    #[default]
+    OpenAIChatCompletions,
+}
+
+impl Format {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAIChatCompletions => "OpenAI Chat Completions",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preset {
+    Off,
+    Low,
+    #[default]
+    Medium,
+    High,
+    Max,
+}
+
+impl Preset {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭推理",
+            Self::Low => "低",
+            Self::Medium => "中",
+            Self::High => "高",
+            Self::Max => "最高",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Modality {
+    Text,
+    Image,
+    Video,
+    Audio,
+}
+
+impl Modality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Text => "文本",
+            Self::Image => "图片",
+            Self::Video => "视频",
+            Self::Audio => "音频",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub formats: Vec<Format>,
+    pub presets: Vec<Preset>,
+    pub input_modalities: Vec<Modality>,
+    pub output_modalities: Vec<Modality>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub models: Vec<Model>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActorState {
+    #[default]
+    NoActor,
+    Running,
+    Pausing,
+    Paused,
+    Stopping,
+    Stopped,
+}
+
+impl ActorState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoActor => "空闲",
+            Self::Running => "运行中",
+            Self::Pausing => "暂停中",
+            Self::Paused => "已暂停",
+            Self::Stopping => "停止中",
+            Self::Stopped => "已停止",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkParameter {
+    pub connection_timeout: u64,
+    pub streaming_first_token_timeout: u64,
+    pub streaming_sse_timeout: u64,
+    pub non_streaming_response_timeout: u64,
+}
+
+impl Default for NetworkParameter {
+    fn default() -> Self {
+        Self {
+            connection_timeout: 10_000,
+            streaming_first_token_timeout: 60_000,
+            streaming_sse_timeout: 30_000,
+            non_streaming_response_timeout: 120_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub format: Format,
+    pub preset: Preset,
+    pub network_parameter: NetworkParameter,
+    pub actor_running: bool,
+    pub archived: bool,
+    pub actor_state: ActorState,
+    pub error: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AgentPreset {
+    pub name: String,
+    pub description: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub format: Format,
+    pub preset: Preset,
+    pub network_parameter: NetworkParameter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageType {
+    System,
+    User,
+    Cot,
+    Output,
+    ToolCall,
+    ToolResult,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Media {
+    pub id: String,
+    pub position: i64,
+    pub mime: String,
+    pub size: u64,
+    pub has_preview: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttachmentPreview {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub url: String,
+    /// 待发送文件使用临时 Blob URL；历史媒体使用普通 GET URL。
+    pub revoke_on_close: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub agent_id: String,
+    pub message_type: MessageType,
+    pub text: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_arguments: Option<String>,
+    #[serde(default)]
+    pub async_tool_execution_id: Option<String>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub medias: Vec<Media>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AgentSnapshot {
+    pub message: Vec<Message>,
+    pub inbox: Vec<Message>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub prompt_tokens: i32,
+    pub completion_tokens: i32,
+    pub cache_hit_tokens: Option<i32>,
+    pub cache_miss_tokens: Option<i32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FinishReason {
+    Stop,
+    Length,
+    ContentFilter,
+    ToolCalls,
+    InsufficientSystemResource,
+    Aborted,
+    Sensitive,
+    ModelContextWindowExceeded,
+    NetworkError,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CotDelta {
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OutputDelta {
+    pub text: String,
+}
+
+/// 与后端 serde 的默认 externally-tagged 表示保持一致。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ModelDelta {
+    Cot(CotDelta),
+    Output(OutputDelta),
+    ToolCallId { index: i64, text: String },
+    ToolCallName { index: i64, text: String },
+    ToolCallArguments { index: i64, text: String },
+    Usage(ModelUsage),
+    Finish(FinishReason),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AgentEvent {
+    NewInbox { inbox: Message },
+    InboxRemoved { inbox_id: i64 },
+    MessageAppended { message: Message },
+    InferenceStarted,
+    ModelDelta { delta: ModelDelta },
+    InferenceFinished { is_error: bool },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ServerEvent {
+    Shutdown,
+    AgentCreate { agent: Agent },
+    AgentUpdate { agent: Agent },
+    AgentDelete { agent_id: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentCommand {
+    Pause,
+    Stop,
+    Resume,
+}
+
+impl AgentCommand {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "Pause",
+            Self::Stop => "Stop",
+            Self::Resume => "Resume",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    #[default]
+    Connecting,
+    Connected,
+    Reconnecting,
+    Offline,
+}
+
+impl ConnectionStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connecting => "连接中",
+            Self::Connected => "已连接",
+            Self::Reconnecting => "正在重连",
+            Self::Offline => "已断开",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn agent_event_matches_backend_externally_tagged_json() {
+        let event: AgentEvent = serde_json::from_value(json!({
+            "ModelDelta": { "delta": { "Output": { "text": "hello" } } }
+        }))
+        .unwrap();
+        let AgentEvent::ModelDelta {
+            delta: ModelDelta::Output(output),
+        } = event
+        else {
+            panic!("unexpected event");
+        };
+        assert_eq!(output.text, "hello");
+
+        let event: AgentEvent = serde_json::from_value(json!({
+            "ModelDelta": { "delta": { "Finish": "Stop" } }
+        }))
+        .unwrap();
+        assert!(matches!(
+            event,
+            AgentEvent::ModelDelta {
+                delta: ModelDelta::Finish(FinishReason::Stop)
+            }
+        ));
+    }
+
+    #[test]
+    fn server_event_matches_backend_json() {
+        let event: ServerEvent = serde_json::from_value(json!({
+            "AgentDelete": { "agent_id": "agent-1" }
+        }))
+        .unwrap();
+        assert!(matches!(event, ServerEvent::AgentDelete { agent_id } if agent_id == "agent-1"));
+    }
+}

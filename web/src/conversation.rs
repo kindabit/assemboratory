@@ -1,0 +1,612 @@
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::{Rc, Weak},
+    sync::Arc,
+};
+
+use leptos::{html, prelude::*};
+use wasm_bindgen::JsCast;
+
+use crate::{
+    api::request_animation_frame,
+    models::{
+        AgentEvent, AgentSnapshot, ConnectionStatus, Message, MessageType, ModelDelta, ModelUsage,
+    },
+};
+
+const FRAME_INTERVAL_MS: f64 = 1000.0 / 30.0;
+const HISTORY_PAGE_SIZE: usize = 20;
+
+type RenderCallback = Rc<dyn Fn()>;
+
+struct FrameScheduler {
+    requested: bool,
+    last_flush: f64,
+    jobs: HashMap<String, RenderCallback>,
+}
+
+impl Default for FrameScheduler {
+    fn default() -> Self {
+        Self {
+            requested: false,
+            last_flush: -FRAME_INTERVAL_MS,
+            jobs: HashMap::new(),
+        }
+    }
+}
+
+thread_local! {
+    /// 所有 Agent 共用一个 rAF 泵；每个 pump 最多让每个 Agent 写一次 DOM。
+    static FRAME_SCHEDULER: RefCell<FrameScheduler> = RefCell::new(FrameScheduler::default());
+}
+
+fn request_scheduler_frame() {
+    request_animation_frame(|timestamp| {
+        let jobs = FRAME_SCHEDULER.with(|scheduler| {
+            let mut scheduler = scheduler.borrow_mut();
+            if timestamp - scheduler.last_flush < FRAME_INTERVAL_MS {
+                request_scheduler_frame();
+                return Vec::new();
+            }
+            scheduler.last_flush = timestamp;
+            scheduler.requested = false;
+            scheduler
+                .jobs
+                .drain()
+                .map(|(_, callback)| callback)
+                .collect()
+        });
+        for callback in jobs {
+            callback();
+        }
+    });
+}
+
+fn schedule_render(agent_id: &str, callback: &RenderCallback) {
+    FRAME_SCHEDULER.with(|scheduler| {
+        let mut scheduler = scheduler.borrow_mut();
+        scheduler.jobs.insert(agent_id.to_owned(), callback.clone());
+        if !scheduler.requested {
+            scheduler.requested = true;
+            request_scheduler_frame();
+        }
+    });
+}
+
+#[derive(Clone, Default)]
+struct ToolCallBuffer {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default)]
+struct LiveState {
+    pending_cot: String,
+    pending_output: String,
+    tools: BTreeMap<i64, ToolCallBuffer>,
+    tools_dirty: bool,
+    usage: Option<ModelUsage>,
+    usage_dirty: bool,
+    finish: Option<String>,
+    active: bool,
+    has_content: bool,
+    persisted_in_run: bool,
+    completed_in_snapshot: bool,
+}
+
+#[derive(Clone)]
+pub struct Conversation {
+    pub agent_id: String,
+    pub messages: RwSignal<Vec<Arc<Message>>>,
+    pub inbox: RwSignal<Vec<Arc<Message>>>,
+    pub connection: RwSignal<ConnectionStatus>,
+    pub live_visible: RwSignal<bool>,
+    pub live_note: RwSignal<String>,
+    pub stream_error: RwSignal<Option<String>>,
+    pub history_loading: RwSignal<bool>,
+    pub has_more_history: RwSignal<bool>,
+    pub follow_output: Rc<Cell<bool>>,
+    pub scroll_node: NodeRef<html::Div>,
+    live: Rc<RefCell<LiveState>>,
+    nodes: LiveNodes,
+    render_callback: RenderCallback,
+}
+
+impl Conversation {
+    pub fn new(agent_id: String) -> Self {
+        let live = Rc::new(RefCell::new(LiveState::default()));
+        let cot_node = NodeRef::new();
+        let output_node = NodeRef::new();
+        let tools_node = NodeRef::new();
+        let usage_node = NodeRef::new();
+        let scroll_node = NodeRef::new();
+        let follow_output = Rc::new(Cell::new(true));
+        let render_callback = make_render_callback(
+            Rc::downgrade(&live),
+            cot_node,
+            output_node,
+            tools_node,
+            usage_node,
+            scroll_node,
+            follow_output.clone(),
+        );
+
+        let nodes = LiveNodes {
+            cot: cot_node,
+            output: output_node,
+            tools: tools_node,
+            usage: usage_node,
+        };
+
+        Self {
+            agent_id,
+            messages: RwSignal::new(Vec::new()),
+            inbox: RwSignal::new(Vec::new()),
+            connection: RwSignal::new(ConnectionStatus::Connecting),
+            live_visible: RwSignal::new(false),
+            live_note: RwSignal::new(String::new()),
+            stream_error: RwSignal::new(None),
+            history_loading: RwSignal::new(false),
+            has_more_history: RwSignal::new(false),
+            follow_output,
+            scroll_node,
+            live,
+            nodes,
+            render_callback,
+        }
+    }
+
+    pub fn nodes(&self) -> LiveNodes {
+        self.nodes
+    }
+
+    pub fn apply_snapshot(&self, snapshot: AgentSnapshot) {
+        let mut messages = snapshot.message;
+        messages.sort_by_key(|message| message.id);
+        self.has_more_history
+            .set(messages.len() >= HISTORY_PAGE_SIZE);
+        self.messages
+            .set(messages.into_iter().map(Arc::new).collect());
+        self.inbox
+            .set(snapshot.inbox.into_iter().map(Arc::new).collect());
+        self.clear_live();
+        self.schedule_scroll();
+    }
+
+    pub fn merge_bootstrap_events(&self, events: Vec<AgentEvent>) {
+        let snapshot_ids = self
+            .messages
+            .with_untracked(|messages| messages.iter().map(|message| message.id).collect());
+        for event in events {
+            self.apply_event(event, Some(&snapshot_ids));
+        }
+    }
+
+    pub fn apply_live_event(&self, event: AgentEvent) {
+        self.apply_event(event, None);
+    }
+
+    fn apply_event(&self, event: AgentEvent, snapshot_ids: Option<&HashSet<i64>>) {
+        match event {
+            AgentEvent::NewInbox { inbox } => {
+                self.inbox.update(|items| {
+                    if !items.iter().any(|item| item.id == inbox.id) {
+                        items.push(Arc::new(inbox));
+                        items.sort_by_key(|item| item.id);
+                    }
+                });
+                self.schedule_scroll();
+            }
+            AgentEvent::InboxRemoved { inbox_id } => {
+                self.inbox
+                    .update(|items| items.retain(|item| item.id != inbox_id));
+            }
+            AgentEvent::MessageAppended { message } => {
+                let already_in_snapshot = snapshot_ids.is_some_and(|ids| ids.contains(&message.id));
+                let is_model_message = matches!(
+                    message.message_type,
+                    MessageType::Cot | MessageType::Output | MessageType::ToolCall
+                );
+                if is_model_message {
+                    let mut live = self.live.borrow_mut();
+                    if live.active {
+                        if already_in_snapshot {
+                            live.completed_in_snapshot = true;
+                        } else {
+                            live.persisted_in_run = true;
+                        }
+                    }
+                }
+                if !already_in_snapshot {
+                    self.messages.update(|items| {
+                        if !items.iter().any(|item| item.id == message.id) {
+                            items.push(Arc::new(message));
+                            items.sort_by_key(|item| item.id);
+                        }
+                    });
+                    self.schedule_scroll();
+                }
+            }
+            AgentEvent::InferenceStarted => {
+                self.clear_live_nodes();
+                *self.live.borrow_mut() = LiveState {
+                    active: true,
+                    ..LiveState::default()
+                };
+                self.live_note.set("正在生成…".to_owned());
+                self.live_visible.set(true);
+                self.stream_error.set(None);
+                self.schedule_scroll();
+            }
+            AgentEvent::ModelDelta { delta } => {
+                {
+                    let mut live = self.live.borrow_mut();
+                    if !live.active {
+                        live.active = true;
+                        self.live_note.set("正在生成…".to_owned());
+                        self.live_visible.set(true);
+                    }
+                    match delta {
+                        ModelDelta::Cot(delta) => {
+                            live.pending_cot.push_str(&delta.text);
+                            live.has_content |= !delta.text.is_empty();
+                        }
+                        ModelDelta::Output(delta) => {
+                            live.pending_output.push_str(&delta.text);
+                            live.has_content |= !delta.text.is_empty();
+                        }
+                        ModelDelta::ToolCallId { index, text } => {
+                            live.tools.entry(index).or_default().id.push_str(&text);
+                            live.tools_dirty = true;
+                            live.has_content |= !text.is_empty();
+                        }
+                        ModelDelta::ToolCallName { index, text } => {
+                            live.tools.entry(index).or_default().name.push_str(&text);
+                            live.tools_dirty = true;
+                            live.has_content |= !text.is_empty();
+                        }
+                        ModelDelta::ToolCallArguments { index, text } => {
+                            live.tools
+                                .entry(index)
+                                .or_default()
+                                .arguments
+                                .push_str(&text);
+                            live.tools_dirty = true;
+                            live.has_content |= !text.is_empty();
+                        }
+                        ModelDelta::Usage(usage) => {
+                            live.usage = Some(usage);
+                            live.usage_dirty = true;
+                        }
+                        ModelDelta::Finish(reason) => {
+                            live.finish = Some(format!("{reason:?}"));
+                            live.usage_dirty = true;
+                        }
+                    }
+                }
+                self.schedule_render();
+            }
+            AgentEvent::InferenceFinished { is_error } => {
+                let should_hide = {
+                    let mut live = self.live.borrow_mut();
+                    live.active = false;
+                    live.persisted_in_run || live.completed_in_snapshot || !live.has_content
+                };
+                if should_hide {
+                    self.clear_live();
+                } else {
+                    (self.render_callback)();
+                    self.live_note.set(if is_error {
+                        "输出异常中断 · 以下为未落库的部分内容".to_owned()
+                    } else {
+                        "输出已中断 · 以下为未落库的部分内容".to_owned()
+                    });
+                    self.live_visible.set(true);
+                    if is_error {
+                        self.stream_error.set(Some("模型推理异常结束".to_owned()));
+                    }
+                }
+                self.schedule_scroll();
+            }
+        }
+    }
+
+    pub fn prepend_history(&self, history: Vec<Message>) {
+        self.has_more_history
+            .set(history.len() >= HISTORY_PAGE_SIZE);
+        self.messages.update(|items| {
+            let existing: HashSet<i64> = items.iter().map(|message| message.id).collect();
+            items.extend(
+                history
+                    .into_iter()
+                    .filter(|message| !existing.contains(&message.id))
+                    .map(Arc::new),
+            );
+            items.sort_by_key(|message| message.id);
+        });
+    }
+
+    pub fn oldest_message_id(&self) -> Option<i64> {
+        self.messages
+            .with_untracked(|messages| messages.first().map(|message| message.id))
+    }
+
+    pub fn schedule_render(&self) {
+        schedule_render(&self.agent_id, &self.render_callback);
+    }
+
+    fn schedule_scroll(&self) {
+        let node = self.scroll_node;
+        let follow = self.follow_output.clone();
+        request_animation_frame(move |_| {
+            if follow.get()
+                && let Some(node) = node.get_untracked()
+            {
+                node.set_scroll_top(node.scroll_height());
+            }
+        });
+    }
+
+    fn clear_live(&self) {
+        *self.live.borrow_mut() = LiveState::default();
+        self.clear_live_nodes();
+        self.live_visible.set(false);
+        self.live_note.set(String::new());
+    }
+
+    fn clear_live_nodes(&self) {
+        let nodes = self.nodes();
+        if let Some(node) = nodes.cot.get_untracked() {
+            node.set_text_content(None);
+        }
+        if let Some(node) = nodes.output.get_untracked() {
+            node.set_text_content(None);
+        }
+        if let Some(node) = nodes.tools.get_untracked() {
+            node.set_text_content(None);
+        }
+        if let Some(node) = nodes.usage.get_untracked() {
+            node.set_text_content(None);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct LiveNodes {
+    pub cot: NodeRef<html::Div>,
+    pub output: NodeRef<html::Div>,
+    pub tools: NodeRef<html::Pre>,
+    pub usage: NodeRef<html::Div>,
+}
+
+fn make_render_callback(
+    live: Weak<RefCell<LiveState>>,
+    cot_node: NodeRef<html::Div>,
+    output_node: NodeRef<html::Div>,
+    tools_node: NodeRef<html::Pre>,
+    usage_node: NodeRef<html::Div>,
+    scroll_node: NodeRef<html::Div>,
+    follow_output: Rc<Cell<bool>>,
+) -> RenderCallback {
+    Rc::new(move || {
+        let Some(live) = live.upgrade() else {
+            return;
+        };
+        let (cot, output, tools, usage) = {
+            let mut live = live.borrow_mut();
+            let cot = std::mem::take(&mut live.pending_cot);
+            let output = std::mem::take(&mut live.pending_output);
+            let tools = if live.tools_dirty {
+                live.tools_dirty = false;
+                Some(render_tools(&live.tools))
+            } else {
+                None
+            };
+            let usage = if live.usage_dirty {
+                live.usage_dirty = false;
+                Some(render_usage(live.usage.as_ref(), live.finish.as_deref()))
+            } else {
+                None
+            };
+            (cot, output, tools, usage)
+        };
+
+        append_text(cot_node, &cot);
+        append_text(output_node, &output);
+        if let Some(tools) = tools
+            && let Some(node) = tools_node.get_untracked()
+        {
+            node.set_text_content(Some(&tools));
+        }
+        if let Some(usage) = usage
+            && let Some(node) = usage_node.get_untracked()
+        {
+            node.set_text_content(Some(&usage));
+        }
+
+        // 每次 DOM 写入后至多进行一次布局读取；用户上翻时不强制跟随。
+        if follow_output.get()
+            && let Some(node) = scroll_node.get_untracked()
+        {
+            node.set_scroll_top(node.scroll_height());
+        }
+    })
+}
+
+fn append_text(node_ref: NodeRef<html::Div>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(node) = node_ref.get_untracked() {
+        if let Some(last_child) = node.last_child()
+            && let Ok(text_node) = last_child.dyn_into::<web_sys::Text>()
+        {
+            let _ = text_node.append_data(text);
+            return;
+        }
+        if let Some(document) = web_sys::window().and_then(|window| window.document()) {
+            let text_node = document.create_text_node(text);
+            let _ = node.append_child(text_node.unchecked_ref());
+        }
+    }
+}
+
+fn render_tools(tools: &BTreeMap<i64, ToolCallBuffer>) -> String {
+    let mut output = String::new();
+    for (index, tool) in tools {
+        output.push_str(&format!(
+            "#{index}  {}\nID: {}\n{}\n\n",
+            if tool.name.is_empty() {
+                "工具调用"
+            } else {
+                &tool.name
+            },
+            tool.id,
+            tool.arguments
+        ));
+    }
+    output
+}
+
+fn render_usage(usage: Option<&ModelUsage>, finish: Option<&str>) -> String {
+    let mut text = String::new();
+    if let Some(usage) = usage {
+        text.push_str(&format!(
+            "{} prompt · {} completion tokens",
+            usage.prompt_tokens, usage.completion_tokens
+        ));
+    }
+    if let Some(finish) = finish {
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
+        text.push_str(finish);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheduler_interval_is_thirty_fps() {
+        assert!((FRAME_INTERVAL_MS - 33.333).abs() < 0.01);
+    }
+
+    #[test]
+    fn tool_calls_are_ordered_by_provider_index() {
+        let mut tools = BTreeMap::new();
+        tools.insert(
+            2,
+            ToolCallBuffer {
+                name: "second".to_owned(),
+                ..ToolCallBuffer::default()
+            },
+        );
+        tools.insert(
+            1,
+            ToolCallBuffer {
+                name: "first".to_owned(),
+                ..ToolCallBuffer::default()
+            },
+        );
+        let rendered = render_tools(&tools);
+        assert!(rendered.find("first").unwrap() < rendered.find("second").unwrap());
+    }
+
+    fn output_message(id: i64, text: &str) -> Message {
+        Message {
+            id,
+            agent_id: "agent".to_owned(),
+            message_type: MessageType::Output,
+            text: Some(text.to_owned()),
+            tool_call_id: None,
+            tool_name: None,
+            tool_arguments: None,
+            async_tool_execution_id: None,
+            created_at: 0,
+            medias: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bootstrap_discards_delta_when_snapshot_already_contains_final_message() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(AgentSnapshot {
+            message: vec![output_message(1, "hello")],
+            inbox: Vec::new(),
+        });
+        conversation.merge_bootstrap_events(vec![
+            AgentEvent::InferenceStarted,
+            AgentEvent::ModelDelta {
+                delta: ModelDelta::Output(crate::models::OutputDelta {
+                    text: "hello".to_owned(),
+                }),
+            },
+            AgentEvent::MessageAppended {
+                message: output_message(1, "hello"),
+            },
+            AgentEvent::InferenceFinished { is_error: false },
+        ]);
+
+        assert_eq!(
+            conversation
+                .messages
+                .with_untracked(|messages| messages.len()),
+            1
+        );
+        assert!(!conversation.live_visible.get_untracked());
+        assert!(!conversation.live.borrow().has_content);
+        assert!(conversation.live.borrow().pending_output.is_empty());
+    }
+
+    #[test]
+    fn bootstrap_keeps_snapshot_before_persist_and_finalizes_normally() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(AgentSnapshot::default());
+        conversation.merge_bootstrap_events(vec![
+            AgentEvent::InferenceStarted,
+            AgentEvent::ModelDelta {
+                delta: ModelDelta::Output(crate::models::OutputDelta {
+                    text: "hello".to_owned(),
+                }),
+            },
+            AgentEvent::MessageAppended {
+                message: output_message(1, "hello"),
+            },
+            AgentEvent::InferenceFinished { is_error: false },
+        ]);
+
+        assert_eq!(
+            conversation
+                .messages
+                .with_untracked(|messages| messages.len()),
+            1
+        );
+        assert!(!conversation.live_visible.get_untracked());
+        assert!(!conversation.live.borrow().has_content);
+    }
+
+    #[test]
+    fn interrupted_partial_output_remains_visible() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_live_event(AgentEvent::InferenceStarted);
+        conversation.apply_live_event(AgentEvent::ModelDelta {
+            delta: ModelDelta::Output(crate::models::OutputDelta {
+                text: "partial".to_owned(),
+            }),
+        });
+        conversation.apply_live_event(AgentEvent::InferenceFinished { is_error: true });
+
+        assert!(conversation.live_visible.get_untracked());
+        assert!(conversation.live.borrow().has_content);
+        // 最后一帧会同步 drain 到 DOM；native 测试没有 DOM，但仍验证 flush 语义。
+        assert!(conversation.live.borrow().pending_output.is_empty());
+    }
+}

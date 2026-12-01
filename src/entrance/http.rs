@@ -11,14 +11,23 @@ mod provider;
 #[cfg(test)]
 mod tests;
 
-use axum::{Router, extract::DefaultBodyLimit, middleware, routing::post};
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    middleware,
+    routing::{get, post},
+};
 use tokio::net::TcpListener;
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::System;
 
-pub async fn run_http_entrance(system: System) -> Result<(), Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("127.0.0.1:4000").await?;
-    tracing::info!("Assemboratory server listening on http://127.0.0.1:4000");
+pub async fn run_http_entrance(
+    system: System,
+    address: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind(address).await?;
+    tracing::info!("Assemboratory server listening on http://{address}");
 
     axum::serve(listener, router(system)).await?;
 
@@ -88,8 +97,18 @@ fn router(system: System) -> Router {
             "/agent/list-agents",
             post(listen_server_event::list_agents::list_agents),
         )
-        .route("/blob/get-media", post(blob::get_media::get_media))
-        .route("/blob/get-preview", post(blob::get_preview::get_preview))
+        .route(
+            "/blob/get-media/{media_id}",
+            get(blob::get_media::get_media),
+        )
+        .route(
+            "/blob/get-preview/{media_id}",
+            get(blob::get_preview::get_preview),
+        )
+        // `trunk build` 后由同一入口托管前端；未构建时只影响静态文件，不影响 API。
+        .fallback_service(
+            ServeDir::new("web/dist").not_found_service(ServeFile::new("web/dist/index.html")),
+        )
         .layer(middleware::from_fn(common::request_id_middleware))
         .with_state(system)
 }

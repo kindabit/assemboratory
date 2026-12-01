@@ -10,6 +10,7 @@ use crate::{
         agent_actor::{AgentActorState, SpawnAgentActorError, spawn_agent_actor},
         agent_event_hub::{AgentEvent, InboxMediaVO, InboxVO, PublishError},
         persistence::entity,
+        provider_store::ValidateInputModalityError,
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest, SystemShuttingDown},
@@ -156,6 +157,13 @@ impl System {
                         agent_id: agent_id_for_transaction.clone(),
                     });
                 }
+                for media in &media_list {
+                    self.provider_store.validate_input_modality(
+                        &agent.provider_id,
+                        &agent.model_id,
+                        &media.mime,
+                    )?;
+                }
 
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
@@ -287,6 +295,8 @@ pub enum MessageAgentError {
     #[error("agent {agent_id} is archived")]
     AgentArchived { agent_id: String },
     #[error(transparent)]
+    InvalidInputModality(#[from] ValidateInputModalityError),
+    #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
     FailToPublishAgentEvent(#[from] PublishError),
@@ -330,8 +340,8 @@ mod tests {
                 entity::agent::ActiveModel {
                     id: Set("agent".to_owned()),
                     name: Set("test agent".to_owned()),
-                    provider_id: Set("unused".to_owned()),
-                    model_id: Set("unused".to_owned()),
+                    provider_id: Set("commandcode".to_owned()),
+                    model_id: Set("deepseek/deepseek-v4.1-flash".to_owned()),
                     format: Set(Format::OpenAIChatCompletions.to_string()),
                     preset: Set(Preset::Off.to_string()),
                     network_parameter: Set(serde_json::json!({
@@ -434,6 +444,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![true, false]
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_unsupported_media_modality_without_writing() {
+        let (_directory, system) = system_with_running_agent().await;
+
+        for mime in ["video/mp4", "text/plain", "application/octet-stream"] {
+            let result = system
+                .message_agent(
+                    "agent",
+                    AbstractUserMessage {
+                        text: "unsupported media".to_owned(),
+                        media_list: vec![AbstractMedia {
+                            mime: mime.to_owned(),
+                            blob: vec![1],
+                        }],
+                    },
+                    vec![None],
+                )
+                .await;
+            assert!(matches!(
+                result,
+                Err(MessageAgentError::InvalidInputModality(_))
+            ));
+        }
+        assert_eq!(stored_counts(&system).await, (0, 0));
     }
 
     #[tokio::test]

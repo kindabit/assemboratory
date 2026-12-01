@@ -36,17 +36,11 @@ pub fn read_local_text_file() -> ToolDefinition {
     }
 }
 
-fn exec(
-    parameters: Value,
-    cancel: CancellationToken,
-) -> BoxFuture<'static, Option<RawToolResult>> {
+fn exec(parameters: Value, cancel: CancellationToken) -> BoxFuture<'static, Option<RawToolResult>> {
     Box::pin(exec_async(parameters, cancel))
 }
 
-async fn exec_async(
-    parameters: Value,
-    cancel: CancellationToken,
-) -> Option<RawToolResult> {
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> Option<RawToolResult> {
     if cancel.is_cancelled() {
         return None;
     }

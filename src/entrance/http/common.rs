@@ -3,14 +3,14 @@ use std::{convert::Infallible, fmt::Display, future::Future, time::Duration};
 use axum::{
     Json,
     extract::Request,
-    http::StatusCode,
+    http::{HeaderName, HeaderValue, StatusCode, header},
     middleware::Next,
     response::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
 };
-use futures_util::{Stream, stream};
+use futures_util::{Stream, StreamExt, stream};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -53,6 +53,20 @@ impl HttpError {
     pub fn internal(error: impl Display) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: error.to_string(),
+        }
+    }
+
+    pub fn not_found(error: impl Display) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            message: error.to_string(),
+        }
+    }
+
+    pub fn range_not_satisfiable(error: impl Display) -> Self {
+        Self {
+            status: StatusCode::RANGE_NOT_SATISFIABLE,
             message: error.to_string(),
         }
     }
@@ -123,13 +137,26 @@ pub fn sse_response<T>(receiver: broadcast::Receiver<T>) -> Response
 where
     T: Clone + Serialize + Send + 'static,
 {
-    Sse::new(broadcast_event_stream(receiver))
+    // Firefox 可能在收到首个响应体分块后才完成 fetch()。立即写纯注释帧，
+    // 让前端无需等待 15 秒 keep-alive 即可继续获取列表/快照；注释不是业务事件。
+    let events =
+        stream::once(async { Ok::<Event, Infallible>(Event::default().comment("subscribed")) })
+            .chain(broadcast_event_stream(receiver));
+    let mut response = Sse::new(events)
         .keep_alive(
             KeepAlive::default()
                 .interval(Duration::from_secs(15))
                 .text("keep-alive"),
         )
-        .into_response()
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    response.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    response
 }
 
 fn broadcast_event_stream<T>(

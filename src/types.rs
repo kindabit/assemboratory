@@ -168,7 +168,7 @@ impl AbstractMessageType {
             "Output" => Some(Self::Output),
             "ToolCall" => Some(Self::ToolCall),
             "ToolResult" => Some(Self::ToolResult),
-            _ => None
+            _ => None,
         }
     }
 }
@@ -212,7 +212,7 @@ impl ModelResponseFinishReason {
             "Sensitive" => Some(Self::Sensitive),
             "ModelContextWindowExceeded" => Some(Self::ModelContextWindowExceeded),
             "NetworkError" => Some(Self::NetworkError),
-            _ => None
+            _ => None,
         }
     }
 }
@@ -262,7 +262,7 @@ pub struct LockRegistry {
 impl LockRegistry {
     pub fn new() -> Self {
         Self {
-            locks: Mutex::new(HashMap::new())
+            locks: Mutex::new(HashMap::new()),
         }
     }
 

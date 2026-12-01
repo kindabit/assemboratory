@@ -1,0 +1,832 @@
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use futures_channel::mpsc;
+use futures_util::StreamExt;
+use gloo_timers::future::TimeoutFuture;
+use leptos::{html, prelude::*, task::spawn_local};
+use serde_json::Value;
+use wasm_bindgen::JsCast;
+use web_sys::{AbortController, ClipboardEvent, HtmlElement, HtmlTextAreaElement, KeyboardEvent};
+
+use crate::{
+    api::{self, SseConnection, SseItem, drain_receiver, request_animation_frame},
+    app::{AppState, Modal},
+    conversation::Conversation,
+    models::{ActorState, Agent, AgentCommand, AgentEvent, Message, MessageType},
+    settings::{SendMode, TabMode},
+};
+
+use super::{dialogs::format_bytes, media::MediaList};
+
+#[component]
+pub fn AgentPanel(agent: Agent) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let agent_id = agent.id.clone();
+    let conversation = Conversation::new(agent_id.clone());
+    let disposed = Arc::new(AtomicBool::new(false));
+    let abort = Rc::new(RefCell::new(None::<AbortController>));
+    start_agent_listener(conversation.clone(), disposed.clone(), abort.clone());
+    {
+        let disposed = disposed.clone();
+        let abort = send_wrapper::SendWrapper::new(abort);
+        on_cleanup(move || {
+            disposed.store(true, Ordering::Relaxed);
+            if let Some(controller) = abort.borrow().as_ref() {
+                controller.abort();
+            }
+        });
+    }
+
+    let fallback_agent = agent.clone();
+    let memo_id = agent_id.clone();
+    let current_agent = Memo::new(move |_| {
+        app.agents
+            .get()
+            .into_iter()
+            .find(|agent| agent.id == memo_id)
+            .unwrap_or_else(|| fallback_agent.clone())
+    });
+    let accepted_mime_types = Memo::new(move |_| {
+        let agent = current_agent.get();
+        crate::attachments::accepted_mime_types(&app.providers.get(), &agent)
+    });
+    let menu_open = RwSignal::new(false);
+    let draft = RwSignal::new(String::new());
+    let attachments = RwSignal::new(Vec::<PendingAttachment>::new());
+    let sending = RwSignal::new(false);
+    let compose_error = RwSignal::new(None::<String>);
+    let textarea = NodeRef::<html::Textarea>::new();
+    let nodes = conversation.nodes();
+    {
+        let attachments = send_wrapper::SendWrapper::new(attachments);
+        on_cleanup(move || {
+            for attachment in attachments.get_untracked() {
+                revoke_attachment_url(&attachment);
+            }
+        });
+    }
+
+    let send = make_sender(
+        app,
+        agent_id.clone(),
+        draft,
+        attachments,
+        sending,
+        compose_error,
+        textarea,
+    );
+    let send_from_button = send.clone();
+
+    let command = {
+        let agent_id = agent_id.clone();
+        move |command| {
+            let agent_id = agent_id.clone();
+            spawn_local(async move {
+                if let Err(error) = api::command_agent(&agent_id, command).await {
+                    app.toast(format!("命令发送失败：{error}"), true);
+                }
+            });
+        }
+    };
+    let pause_command = command.clone();
+    let stop_command = command.clone();
+    let resume_command = command.clone();
+
+    let archive = {
+        let agent_id = agent_id.clone();
+        move |_| {
+            let agent = current_agent.get_untracked();
+            let agent_id = agent_id.clone();
+            menu_open.set(false);
+            spawn_local(async move {
+                let result = if agent.archived {
+                    api::unarchive_agent(&agent_id).await
+                } else {
+                    api::archive_agent(&agent_id).await
+                };
+                match result {
+                    Ok(agent) => {
+                        app.upsert_agent(agent);
+                        app.toast("Agent 状态已更新".to_owned(), false);
+                    }
+                    Err(error) => app.toast(format!("状态更新失败：{error}"), true),
+                }
+            });
+        }
+    };
+    let delete = {
+        let agent_id = agent_id.clone();
+        move |_| {
+            menu_open.set(false);
+            let confirmed = web_sys::window()
+                .and_then(|window| {
+                    window
+                        .confirm_with_message("永久删除此 Agent 及全部历史？此操作不可撤销。")
+                        .ok()
+                })
+                .unwrap_or(false);
+            if !confirmed {
+                return;
+            }
+            let agent_id = agent_id.clone();
+            spawn_local(async move {
+                match api::delete_agent(&agent_id).await {
+                    Ok(_) => {
+                        app.agents
+                            .update(|agents| agents.retain(|agent| agent.id != agent_id));
+                        app.close_agent(&agent_id);
+                        app.toast("Agent 已删除".to_owned(), false);
+                    }
+                    Err(error) => app.toast(format!("删除失败：{error}"), true),
+                }
+            });
+        }
+    };
+
+    let load_history = {
+        let conversation = conversation.clone();
+        let agent_id = agent_id.clone();
+        move |_| {
+            if conversation.history_loading.get_untracked() {
+                return;
+            }
+            let Some(before) = conversation.oldest_message_id() else {
+                return;
+            };
+            conversation.history_loading.set(true);
+            let scroll = conversation.scroll_node;
+            let (old_height, old_top) = scroll
+                .get()
+                .map(|node| (node.scroll_height(), node.scroll_top()))
+                .unwrap_or((0, 0));
+            let conversation = conversation.clone();
+            let agent_id = agent_id.clone();
+            spawn_local(async move {
+                match api::get_history(&agent_id, before).await {
+                    Ok(history) => {
+                        conversation.prepend_history(history);
+                        request_animation_frame(move |_| {
+                            if let Some(node) = scroll.get() {
+                                let delta = node.scroll_height() - old_height;
+                                node.set_scroll_top(old_top + delta);
+                            }
+                        });
+                    }
+                    Err(error) => app.toast(format!("历史加载失败：{error}"), true),
+                }
+                conversation.history_loading.set(false);
+            });
+        }
+    };
+
+    let close_id = agent_id.clone();
+    view! {
+        <section class="agent-panel" aria_label=move || format!("{} 的对话", current_agent.get().name)>
+            <header class="panel-header">
+                <div class="panel-title-block">
+                    <div class="panel-title-row">
+                        <span class=move || format!("status-dot actor-{}", current_agent.get().actor_state.css_class())></span>
+                        <h2>{move || current_agent.get().name}</h2>
+                        <span class="archived-badge" hidden=move || !current_agent.get().archived>"已归档"</span>
+                    </div>
+                    <p>{move || current_agent.get().model_id}</p>
+                </div>
+                <div class="panel-actions">
+                    <span class="panel-connection" title=move || conversation.connection.get().label()>
+                        <span class=move || format!("connection-pulse is-{:?}", conversation.connection.get()).to_lowercase()></span>
+                    </span>
+                    <button class="icon-button subtle" title="关闭分屏（不会删除 Agent）" aria_label="关闭分屏" on:click=move |_| app.close_agent(&close_id)>
+                        <svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg>
+                    </button>
+                    <div class="menu-anchor">
+                        <button class="icon-button subtle" title="Agent 操作" aria_label="Agent 操作" on:click=move |_| menu_open.update(|open| *open = !*open)>
+                            <svg viewBox="0 0 20 20"><circle cx="4" cy="10" r="1"/><circle cx="10" cy="10" r="1"/><circle cx="16" cy="10" r="1"/></svg>
+                        </button>
+                        <div class="context-menu" hidden=move || !menu_open.get()>
+                            <button on:click={
+                                move |_| {
+                                    menu_open.set(false);
+                                    app.modal.set(Some(Modal::AgentConfig(current_agent.get_untracked())));
+                                }
+                            } disabled=move || current_agent.get().actor_running || current_agent.get().archived>"配置模型与网络"</button>
+                            <button on:click=archive disabled=move || current_agent.get().actor_running && !current_agent.get().archived>{move || if current_agent.get().archived { "解除归档" } else { "归档 Agent" }}</button>
+                            <button class="danger" on:click=delete disabled=move || !current_agent.get().archived>"永久删除"</button>
+                        </div>
+                    </div>
+                </div>
+            </header>
+
+            <div class="actor-toolbar">
+                <span>{move || current_agent.get().actor_state.label()}</span>
+                <div>
+                    <button hidden=move || current_agent.get().actor_state != ActorState::Running on:click=move |_| pause_command(AgentCommand::Pause)>"暂停"</button>
+                    <button hidden=move || !matches!(current_agent.get().actor_state, ActorState::Paused | ActorState::Stopped) on:click=move |_| resume_command(AgentCommand::Resume)>"恢复"</button>
+                    <button hidden=move || !current_agent.get().actor_running on:click=move |_| stop_command(AgentCommand::Stop)>"停止"</button>
+                </div>
+            </div>
+
+            <div class="agent-error" hidden=move || current_agent.get().error.is_none()>
+                <strong>"Actor 错误"</strong>
+                <span>{move || current_agent.get().error.unwrap_or_default()}</span>
+            </div>
+            <div class="agent-error stream" hidden=move || conversation.stream_error.get().is_none()>
+                <span>{move || conversation.stream_error.get().unwrap_or_default()}</span>
+            </div>
+
+            <div
+                class="message-scroll"
+                node_ref=conversation.scroll_node
+                on:scroll=move |event| {
+                    let Some(target) = event.current_target() else { return };
+                    let Ok(node) = target.dyn_into::<HtmlElement>() else { return };
+                    let distance = node.scroll_height() - node.scroll_top() - node.client_height();
+                    conversation.follow_output.set(distance < 100);
+                }
+            >
+                <div class="message-column">
+                    <button class="history-button" hidden=move || !conversation.has_more_history.get() disabled=move || conversation.history_loading.get() on:click=load_history>
+                        {move || if conversation.history_loading.get() { "正在加载…" } else { "加载更早的消息" }}
+                    </button>
+                    <div class="conversation-empty" hidden=move || {
+                        !conversation.messages.with(|messages| messages.is_empty())
+                            || !conversation.inbox.with(|inbox| inbox.is_empty())
+                            || conversation.live_visible.get()
+                    }>
+                        <div class="empty-orbit"><span></span><span></span><span></span></div>
+                        <h3>"从一个想法开始"</h3>
+                        <p>"消息会保存在服务端。可以并排打开其他 Agent，让多个任务同时推进。"</p>
+                    </div>
+                    <For
+                        each=move || conversation.messages.get()
+                        key=|message| message.id
+                        children=move |message| view! { <MessageCard message inbox=false /> }
+                    />
+                    <div class="live-response" class:visible=move || conversation.live_visible.get()>
+                        <div class="live-heading">
+                            <span class="generating-mark"><i></i><i></i><i></i></span>
+                            <span>{move || conversation.live_note.get()}</span>
+                        </div>
+                        <section class="live-cot">
+                            <label>"思考过程"</label>
+                            <div class="stream-text cot-text" node_ref=nodes.cot></div>
+                        </section>
+                        <section class="live-output">
+                            <div class="stream-text output-text" node_ref=nodes.output></div>
+                        </section>
+                        <pre class="live-tools" node_ref=nodes.tools></pre>
+                        <div class="live-usage" node_ref=nodes.usage></div>
+                    </div>
+                    <For
+                        each=move || conversation.inbox.get()
+                        key=|message| message.id
+                        children=move |message| view! { <MessageCard message inbox=true /> }
+                    />
+                    <div class="scroll-spacer"></div>
+                </div>
+            </div>
+
+            <footer class="composer-wrap" on:paste=move |event: ClipboardEvent| {
+                if current_agent.get_untracked().archived || sending.get_untracked() {
+                    return;
+                }
+                let Some(data) = event.clipboard_data() else { return };
+                let Some(file_list) = data.files() else { return };
+                let files = (0..file_list.length())
+                    .filter_map(|index| file_list.item(index))
+                    .collect::<Vec<_>>();
+                if files.is_empty() {
+                    return;
+                }
+                let has_text = data.get_data("text/plain").is_ok_and(|text| !text.is_empty());
+                add_pending_attachments(app, current_agent.get_untracked(), attachments, files);
+                if !has_text {
+                    event.prevent_default();
+                }
+            }>
+                <div class="attachment-list" hidden=move || attachments.with(|files| files.is_empty())>
+                    <For
+                        each=move || attachments.get()
+                        key=|file| file.key.clone()
+                        children=move |file| {
+                            let key = file.key.clone();
+                            let preview_file = file.clone();
+                            let name = file.file.name();
+                            let size = format_bytes(file.file.size() as u64);
+                            let thumbnail = file.preview_url.clone().filter(|_| file.file.type_().starts_with("image/"));
+                            let fallback = file.file.type_().split('/').next_back().unwrap_or("FILE").to_uppercase();
+                            view! {
+                                <span class="attachment-chip">
+                                    <button class="attachment-preview-button" title="预览附件" on:click=move |_| preview_pending_attachment(app, &preview_file)>
+                                        <span class="attachment-thumb">
+                                            {match thumbnail {
+                                                Some(url) => view! { <img src=url alt="附件缩略图" /> }.into_any(),
+                                                None => view! { <span>{fallback}</span> }.into_any(),
+                                            }}
+                                        </span>
+                                        <span class="attachment-copy"><span title=name.clone()>{name.clone()}</span><small>{size}</small></span>
+                                    </button>
+                                    <button class="remove-attachment" aria_label="移除附件" on:click=move |_| remove_pending_attachment(attachments, &key)>"×"</button>
+                                </span>
+                            }
+                        }
+                    />
+                </div>
+                <div class="composer">
+                    <textarea
+                        node_ref=textarea
+                        rows="3"
+                        placeholder=move || if current_agent.get().archived { "归档 Agent 为只读" } else { "输入消息；Ctrl+V 可粘贴文本或附件…" }
+                        prop:value=move || draft.get()
+                        disabled=move || current_agent.get().archived || sending.get()
+                        on:input=move |event| {
+                            let target: HtmlTextAreaElement = event.target().unwrap().unchecked_into();
+                            draft.set(target.value());
+                        }
+                        on:keydown={
+                            let send = send.clone();
+                            move |event: KeyboardEvent| {
+                                if event.key() == "Tab" {
+                                    event.prevent_default();
+                                    let Some(target) = event.current_target() else { return };
+                                    let Ok(target) = target.dyn_into::<HtmlTextAreaElement>() else { return };
+                                    let settings = app.settings.get_untracked();
+                                    let insertion = match settings.tab_mode {
+                                        TabMode::Tab => "\t".to_owned(),
+                                        TabMode::Spaces => " ".repeat(settings.space_count as usize),
+                                    };
+                                    let (Ok(Some(start)), Ok(Some(end))) = (target.selection_start(), target.selection_end()) else { return };
+                                    if target.set_range_text_with_start_and_end_and_mode(&insertion, start, end, "end").is_ok() {
+                                        draft.set(target.value());
+                                    }
+                                    return;
+                                }
+                                if event.key() != "Enter" || event.is_composing() {
+                                    return;
+                                }
+                                let settings = app.settings.get_untracked();
+                                let should_send = match settings.send_mode {
+                                    SendMode::CtrlEnter => (event.ctrl_key() || event.meta_key()) && !event.alt_key(),
+                                    SendMode::Enter => !event.ctrl_key() && !event.meta_key() && !event.alt_key() && !event.shift_key(),
+                                };
+                                if should_send {
+                                    event.prevent_default();
+                                    send();
+                                }
+                            }
+                        }
+                    ></textarea>
+                    <div class="composer-buttons">
+                        <label class="attach-button" title=move || {
+                            let agent = current_agent.get();
+                            crate::attachments::attachment_capability_label(&app.providers.get(), &agent)
+                        }>
+                            <input type="file" multiple
+                                accept=move || accepted_mime_types.get()
+                                disabled=move || current_agent.get().archived || sending.get() || accepted_mime_types.get().is_empty()
+                                on:change=move |event| {
+                                let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
+                                if let Some(list) = target.files() {
+                                    let files = (0..list.length()).filter_map(|index| list.item(index)).collect::<Vec<_>>();
+                                    add_pending_attachments(app, current_agent.get_untracked(), attachments, files);
+                                }
+                                target.set_value("");
+                            } />
+                            <svg viewBox="0 0 20 20"><path d="m7 10 5-5a3 3 0 0 1 4 4l-6 6a4 4 0 0 1-6-6l6-6"/></svg>
+                        </label>
+                        <button class="send-button" title="发送消息" aria_label="发送消息" disabled=move || current_agent.get().archived || sending.get() || attachments.with(|files| files.iter().any(|file| file.preview_pending)) || draft.with(|text| text.trim().is_empty()) on:click=move |_| send_from_button()>
+                            <svg viewBox="0 0 20 20"><path d="m3 3 14 7-14 7 3-7zm3 7h11"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="composer-meta">
+                    <span>{move || app.settings.get().send_hint()}</span>
+                    <span>{move || app.settings.get().tab_hint()}</span>
+                </div>
+                <p class="preview-generation" hidden=move || !attachments.with(|files| files.iter().any(|file| file.preview_pending))>"正在生成图片 WebP 预览，完成后即可发送…"</p>
+                <p class="compose-error" hidden=move || compose_error.get().is_none()>{move || compose_error.get().unwrap_or_default()}</p>
+            </footer>
+        </section>
+    }
+}
+
+#[derive(Clone)]
+struct PendingAttachment {
+    key: String,
+    file: web_sys::File,
+    preview_url: Option<String>,
+    webp_preview: Option<web_sys::Blob>,
+    preview_pending: bool,
+}
+
+fn add_pending_attachments(
+    app: AppState,
+    agent: Agent,
+    attachments: RwSignal<Vec<PendingAttachment>>,
+    files: impl IntoIterator<Item = web_sys::File>,
+) -> usize {
+    let mut added = 0;
+    let mut preview_jobs = Vec::new();
+    attachments.update(|attachments| {
+        for file in files {
+            if let Err(error) = crate::attachments::validate_attachment(
+                &app.providers.get_untracked(),
+                &agent,
+                &file,
+            ) {
+                app.toast(error, true);
+                continue;
+            }
+            let preview_url = match super::media::blob_object_url(&file, &file.type_()) {
+                Ok(url) => Some(url),
+                Err(error) => {
+                    leptos::logging::error!("创建待发送附件预览失败：{error:?}");
+                    None
+                }
+            };
+            let key = format!(
+                "{}-{}-{}",
+                file.name(),
+                file.last_modified(),
+                js_sys::Math::random()
+            );
+            let preview_pending = crate::attachments::should_generate_preview(&file);
+            if preview_pending {
+                preview_jobs.push((key.clone(), file.clone()));
+            }
+            attachments.push(PendingAttachment {
+                key,
+                file,
+                preview_url,
+                webp_preview: None,
+                preview_pending,
+            });
+            added += 1;
+        }
+    });
+    for (key, file) in preview_jobs {
+        let name = file.name();
+        crate::attachments::spawn_webp_preview(file, move |result| {
+            let exists =
+                attachments.with_untracked(|files| files.iter().any(|file| file.key == key));
+            if !exists {
+                return;
+            }
+            match result {
+                Ok(preview) => attachments.update(|files| {
+                    if let Some(file) = files.iter_mut().find(|file| file.key == key) {
+                        file.webp_preview = Some(preview);
+                        file.preview_pending = false;
+                    }
+                }),
+                Err(error) => {
+                    attachments.update(|files| {
+                        if let Some(file) = files.iter_mut().find(|file| file.key == key) {
+                            file.preview_pending = false;
+                        }
+                    });
+                    app.toast(
+                        format!("无法为 {name} 生成 WebP 预览，将只上传原文件：{error}"),
+                        true,
+                    );
+                }
+            }
+        });
+    }
+    added
+}
+
+fn remove_pending_attachment(attachments: RwSignal<Vec<PendingAttachment>>, key: &str) {
+    let removed = attachments.with_untracked(|files| {
+        files
+            .iter()
+            .find(|file| file.key == key)
+            .and_then(|file| file.preview_url.clone())
+    });
+    attachments.update(|files| files.retain(|file| file.key != key));
+    if let Some(url) = removed {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    }
+}
+
+fn revoke_attachment_url(attachment: &PendingAttachment) {
+    if let Some(url) = &attachment.preview_url {
+        let _ = web_sys::Url::revoke_object_url(url);
+    }
+}
+
+fn preview_pending_attachment(app: AppState, attachment: &PendingAttachment) {
+    let file = attachment.file.clone();
+    let mime = file.type_();
+    match super::media::blob_object_url(&file, &mime) {
+        Ok(url) => app
+            .modal
+            .set(Some(Modal::Preview(crate::models::AttachmentPreview {
+                name: file.name(),
+                mime,
+                size: file.size() as u64,
+                url,
+                revoke_on_close: true,
+            }))),
+        Err(error) => app.toast(format!("无法创建附件预览：{error:?}"), true),
+    }
+}
+
+fn make_sender(
+    app: AppState,
+    agent_id: String,
+    draft: RwSignal<String>,
+    attachments: RwSignal<Vec<PendingAttachment>>,
+    sending: RwSignal<bool>,
+    compose_error: RwSignal<Option<String>>,
+    textarea: NodeRef<html::Textarea>,
+) -> Rc<dyn Fn()> {
+    Rc::new(move || {
+        if sending.get_untracked() {
+            return;
+        }
+        let text = draft.get_untracked();
+        if text.trim().is_empty() {
+            return;
+        }
+        if attachments.with_untracked(|files| files.iter().any(|file| file.preview_pending)) {
+            compose_error.set(Some("图片 WebP 预览仍在生成，请稍候".to_owned()));
+            return;
+        }
+        let files = attachments.get_untracked();
+        let Some(agent) = app
+            .agents
+            .get_untracked()
+            .into_iter()
+            .find(|agent| agent.id == agent_id)
+        else {
+            compose_error.set(Some("找不到当前 Agent，无法校验附件".to_owned()));
+            return;
+        };
+        for attachment in &files {
+            if let Err(error) = crate::attachments::validate_attachment(
+                &app.providers.get_untracked(),
+                &agent,
+                &attachment.file,
+            ) {
+                compose_error.set(Some(error));
+                return;
+            }
+        }
+        let sent_keys: Vec<String> = files.iter().map(|file| file.key.clone()).collect();
+        let sent_urls: Vec<String> = files
+            .iter()
+            .filter_map(|file| file.preview_url.clone())
+            .collect();
+        let outgoing: Vec<crate::attachments::OutgoingAttachment> = files
+            .into_iter()
+            .map(|file| crate::attachments::OutgoingAttachment {
+                file: file.file,
+                preview: file.webp_preview,
+            })
+            .collect();
+        sending.set(true);
+        compose_error.set(None);
+        let agent_id = agent_id.clone();
+        spawn_local(async move {
+            match api::message_agent(&agent_id, &text, &outgoing).await {
+                Ok(()) => {
+                    if draft.get_untracked() == text {
+                        draft.set(String::new());
+                    }
+                    attachments.update(|remaining| {
+                        remaining.retain(|file| !sent_keys.contains(&file.key));
+                    });
+                    for url in sent_urls {
+                        let _ = web_sys::Url::revoke_object_url(&url);
+                    }
+                    if let Some(textarea) = textarea.get() {
+                        let _ = textarea.focus();
+                    }
+                }
+                Err(error) => {
+                    compose_error.set(Some(error.to_string()));
+                    app.toast(format!("消息发送失败：{error}"), true);
+                }
+            }
+            sending.set(false);
+        });
+    })
+}
+
+fn start_agent_listener(
+    conversation: Conversation,
+    disposed: Arc<AtomicBool>,
+    abort: Rc<RefCell<Option<AbortController>>>,
+) {
+    spawn_local(async move {
+        let mut retry_delay = 400;
+        loop {
+            if disposed.load(Ordering::Relaxed) {
+                break;
+            }
+            conversation
+                .connection
+                .set(crate::models::ConnectionStatus::Reconnecting);
+            let controller = match AbortController::new() {
+                Ok(controller) => controller,
+                Err(error) => {
+                    conversation
+                        .stream_error
+                        .set(Some(format!("无法创建取消句柄：{error:?}")));
+                    break;
+                }
+            };
+            *abort.borrow_mut() = Some(controller.clone());
+            let connection = match SseConnection::connect_cancellable(
+                "/agent/listen-agent-event",
+                &serde_json::json!({ "agent_id": conversation.agent_id }),
+                &controller,
+            )
+            .await
+            {
+                Ok(connection) => connection,
+                Err(error) => {
+                    conversation
+                        .stream_error
+                        .set(Some(format!("事件连接失败：{error}")));
+                    conversation
+                        .connection
+                        .set(crate::models::ConnectionStatus::Offline);
+                    retry_delay = wait_before_retry(retry_delay, &disposed).await;
+                    if disposed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            // 响应头返回表示订阅已经建立。读取任务先运行，再取快照，事件不会遗漏。
+            let (sender, mut receiver) = mpsc::unbounded();
+            spawn_local(connection.pump(sender));
+            let snapshot = api::get_snapshot(&conversation.agent_id).await;
+            let (pending, receiver_open) = drain_receiver(&mut receiver);
+            match snapshot {
+                Ok(snapshot) => {
+                    conversation.apply_snapshot(snapshot);
+                    let events = decode_bootstrap_events(&conversation, pending);
+                    conversation.merge_bootstrap_events(events);
+                    conversation
+                        .connection
+                        .set(crate::models::ConnectionStatus::Connected);
+                    conversation.stream_error.set(None);
+                    retry_delay = 400;
+                }
+                Err(error) => {
+                    conversation
+                        .stream_error
+                        .set(Some(format!("快照加载失败：{error}")));
+                    conversation
+                        .connection
+                        .set(crate::models::ConnectionStatus::Offline);
+                    controller.abort();
+                    drop(receiver);
+                    retry_delay = wait_before_retry(retry_delay, &disposed).await;
+                    if disposed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            let mut closed_error = if receiver_open {
+                None
+            } else {
+                Some("事件流在初始化期间关闭".to_owned())
+            };
+            if receiver_open {
+                while let Some(item) = receiver.next().await {
+                    if disposed.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    match item {
+                        SseItem::Event(value) => decode_and_apply(&conversation, value),
+                        SseItem::Closed(error) => {
+                            closed_error = Some(
+                                error
+                                    .map(|error| error.to_string())
+                                    .unwrap_or_else(|| "事件流已关闭".to_owned()),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+            if disposed.load(Ordering::Relaxed) {
+                break;
+            }
+            conversation
+                .connection
+                .set(crate::models::ConnectionStatus::Offline);
+            if let Some(error) = closed_error {
+                conversation
+                    .stream_error
+                    .set(Some(format!("{error}，将重新同步快照")));
+            }
+            retry_delay = wait_before_retry(retry_delay, &disposed).await;
+        }
+    });
+}
+
+fn decode_bootstrap_events(conversation: &Conversation, items: Vec<SseItem>) -> Vec<AgentEvent> {
+    let mut events = Vec::new();
+    for item in items {
+        match item {
+            SseItem::Event(value) => match serde_json::from_value(value) {
+                Ok(event) => events.push(event),
+                Err(error) => conversation
+                    .stream_error
+                    .set(Some(format!("无法识别 Agent 事件：{error}"))),
+            },
+            SseItem::Closed(_) => {}
+        }
+    }
+    events
+}
+
+fn decode_and_apply(conversation: &Conversation, value: Value) {
+    match serde_json::from_value(value) {
+        Ok(event) => conversation.apply_live_event(event),
+        Err(error) => conversation
+            .stream_error
+            .set(Some(format!("无法识别 Agent 事件：{error}"))),
+    }
+}
+
+async fn wait_before_retry(delay: u32, disposed: &AtomicBool) -> u32 {
+    TimeoutFuture::new(delay).await;
+    if disposed.load(Ordering::Relaxed) {
+        60_000
+    } else {
+        (delay * 2).min(5_000)
+    }
+}
+
+trait ActorStateCss {
+    fn css_class(self) -> &'static str;
+}
+
+impl ActorStateCss for ActorState {
+    fn css_class(self) -> &'static str {
+        match self {
+            ActorState::NoActor => "idle",
+            ActorState::Running => "running",
+            ActorState::Pausing | ActorState::Stopping => "transition",
+            ActorState::Paused | ActorState::Stopped => "paused",
+        }
+    }
+}
+
+#[component]
+fn MessageCard(message: Arc<Message>, inbox: bool) -> impl IntoView {
+    let class = match message.message_type {
+        MessageType::System => "message-card system-message",
+        MessageType::User => "message-card user-message",
+        MessageType::Cot => "message-card cot-message",
+        MessageType::Output => "message-card output-message",
+        MessageType::ToolCall => "message-card tool-message",
+        MessageType::ToolResult => "message-card tool-result-message",
+    };
+    let label = match message.message_type {
+        MessageType::System => "系统",
+        MessageType::User => "你",
+        MessageType::Cot => "思考过程",
+        MessageType::Output => "Agent",
+        MessageType::ToolCall => message.tool_name.as_deref().unwrap_or("工具调用"),
+        MessageType::ToolResult => "工具结果",
+    };
+    let text = match message.message_type {
+        MessageType::ToolCall => message.tool_arguments.clone().unwrap_or_default(),
+        _ => message.text.clone().unwrap_or_default(),
+    };
+    let tool_id = message.tool_call_id.clone();
+    let time = format_time(message.created_at);
+    let content = view! {
+        <div class="message-meta"><span>{label}</span><time>{time}</time>{inbox.then_some(view! { <em>"排队中"</em> })}</div>
+        {tool_id.map(|id| view! { <code class="tool-call-id">{id}</code> })}
+        <div class="message-text">{text}</div>
+        <MediaList medias=message.medias.clone() />
+    };
+    if message.message_type == MessageType::Cot {
+        view! { <details class=class><summary>"思考过程 · 点击展开"</summary>{content}</details> }
+            .into_any()
+    } else {
+        view! { <article class=class>{content}</article> }.into_any()
+    }
+}
+
+fn format_time(timestamp: i64) -> String {
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(timestamp as f64));
+    format!("{:02}:{:02}", date.get_hours(), date.get_minutes())
+}

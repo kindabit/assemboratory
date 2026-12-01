@@ -1,6 +1,12 @@
 use serde::Deserialize;
 
-use crate::{service::{provider::CreateStreamRequestError, provider_store::types::{ManufacturerTag, Model}}, types::ModelResponseFinishReason};
+use crate::{
+    service::{
+        provider::CreateStreamRequestError,
+        provider_store::types::{ManufacturerTag, Model},
+    },
+    types::ModelResponseFinishReason,
+};
 
 /// 按 ManufacturerTag 解析提示词缓存命中和未命中 token 数
 pub fn parse_cache_usage(
@@ -53,11 +59,9 @@ pub fn parse_finish_reason(
             Ok(ModelResponseFinishReason::ModelContextWindowExceeded)
         }
         "network_error" => Ok(ModelResponseFinishReason::NetworkError),
-        _ => Err(
-            CreateStreamRequestError::InvalidResponse {
-                message: format!("unsupported finish reason: {reason}"),
-            },
-        ),
+        _ => Err(CreateStreamRequestError::InvalidResponse {
+            message: format!("unsupported finish reason: {reason}"),
+        }),
     }
 }
 

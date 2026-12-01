@@ -32,6 +32,32 @@ async fn post(app: &Router, path: &str, body: Option<Value>) -> Response<Body> {
     app.clone().oneshot(request).await.unwrap()
 }
 
+async fn get_browser_media(app: &Router, media_id: &str, range: Option<&str>) -> Response<Body> {
+    let mut request = Request::builder()
+        .method("GET")
+        .uri(format!("/blob/get-media/{media_id}"));
+    if let Some(range) = range {
+        request = request.header(header::RANGE, range);
+    }
+    app.clone()
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn get_browser_preview(app: &Router, media_id: &str) -> Response<Body> {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/blob/get-preview/{media_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 async fn post_with_request_id(
     app: &Router,
     path: &str,
@@ -187,12 +213,43 @@ async fn next_sse_frame(response: Response<Body>) -> String {
         "text/event-stream"
     );
     let mut body = response.into_body();
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let frame = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        if frame.lines().any(|line| line.starts_with("data:")) {
+            return frame;
+        }
+    }
+}
+
+#[tokio::test]
+async fn sse_emits_a_non_data_subscription_frame_immediately() {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    let app = router(system);
+    let response = post(&app, "/server/listen-server-event", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
+    assert_eq!(response.headers().get("x-accel-buffering").unwrap(), "no");
+
+    let mut body = response.into_body();
     let frame = tokio::time::timeout(Duration::from_secs(2), body.frame())
         .await
-        .unwrap()
+        .expect("Firefox must not wait for the 15-second keep-alive")
         .unwrap()
         .unwrap();
-    String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap()
+    let frame = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+    assert!(
+        frame.contains(": subscribed"),
+        "unexpected first frame: {frame:?}"
+    );
+    assert!(!frame.contains("data:"));
 }
 
 #[tokio::test]
@@ -350,8 +407,8 @@ async fn every_system_interface_is_available_over_http() {
         &mut multipart,
         boundary,
         "media",
-        "notes.txt",
-        "text/plain",
+        "pixel.gif",
+        "image/gif",
         &[4, 5],
     );
     let (status, body) = json_body(
@@ -404,7 +461,7 @@ async fn every_system_interface_is_available_over_http() {
         .to_owned();
     assert_eq!(snapshot["inbox"][0]["medias"][0]["size"], 3);
     assert_eq!(snapshot["inbox"][0]["medias"][0]["has_preview"], true);
-    assert_eq!(snapshot["inbox"][0]["medias"][1]["mime"], "text/plain");
+    assert_eq!(snapshot["inbox"][0]["medias"][1]["mime"], "image/gif");
     assert_eq!(snapshot["inbox"][0]["medias"][1]["size"], 2);
     assert_eq!(snapshot["inbox"][0]["medias"][1]["has_preview"], false);
 
@@ -416,31 +473,27 @@ async fn every_system_interface_is_available_over_http() {
     .await;
     assert!(history.as_array().unwrap().is_empty());
 
-    let media_response = post(
-        &app,
-        "/blob/get-media",
-        Some(json!({ "media_id": media_id, "start": 1, "end": 3 })),
-    )
-    .await;
-    assert_eq!(media_response.status(), StatusCode::OK);
-    assert_eq!(
-        media_response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/octet-stream"
-    );
-    let media = media_response
-        .into_body()
-        .collect()
-        .await
-        .unwrap()
-        .to_bytes();
-    assert_eq!(media.as_ref(), [2, 3]);
+    let full = get_browser_media(&app, &media_id, None).await;
+    assert_eq!(full.status(), StatusCode::OK);
+    assert_eq!(full.headers().get(header::ACCEPT_RANGES).unwrap(), "bytes");
+    assert_eq!(full.headers().get(header::CONTENT_LENGTH).unwrap(), "3");
+    let full = full.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(full.as_ref(), [1, 2, 3]);
 
-    let preview_response = post(
-        &app,
-        "/blob/get-preview",
-        Some(json!({ "media_id": media_id })),
-    )
-    .await;
+    for range in ["bytes=1-2", "bytes=1-", "bytes=-2"] {
+        let partial = get_browser_media(&app, &media_id, Some(range)).await;
+        assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(
+            partial.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 1-2/3"
+        );
+        let partial = partial.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(partial.as_ref(), [2, 3], "{range}");
+    }
+    let invalid = get_browser_media(&app, &media_id, Some("bytes=3-")).await;
+    assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    let preview_response = get_browser_preview(&app, &media_id).await;
     assert_eq!(preview_response.status(), StatusCode::OK);
     assert_eq!(
         preview_response
@@ -456,6 +509,12 @@ async fn every_system_interface_is_available_over_http() {
         .unwrap()
         .to_bytes();
     assert_eq!(returned_preview.as_ref(), preview);
+    let no_preview_id = snapshot["inbox"][0]["medias"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let no_preview = get_browser_preview(&app, &no_preview_id).await;
+    assert_eq!(no_preview.status(), StatusCode::NO_CONTENT);
 
     set_actor_running(&system, &agent_id, false).await;
     let server_events = post(&app, "/server/listen-server-event", None).await;

@@ -10,10 +10,49 @@ use crate::{
     system::{System, SystemShuttingDown},
 };
 
+#[derive(Clone, Copy)]
+pub enum RequestedMediaRange {
+    Full,
+    Range(Range<u64>),
+    /// 从指定偏移到末尾，对应 `Range: bytes=N-`。
+    From(u64),
+    /// 最后 N 个字节，对应 `Range: bytes=-N`。
+    Suffix(u64),
+}
+
+pub struct MediaContent {
+    pub blob: Vec<u8>,
+    pub mime: String,
+    pub media_size: u64,
+    pub range: Range<u64>,
+}
+
 #[derive(FromQueryResult)]
-struct MediaRange {
+struct MediaMetadataRow {
     media_size: i64,
+}
+
+#[derive(FromQueryResult)]
+struct MediaRangeRow {
     blob: Vec<u8>,
+    mime: String,
+}
+
+async fn query_media_metadata<C>(
+    connection: &C,
+    table: &str,
+    media_id: &str,
+) -> Result<Option<MediaMetadataRow>, sea_orm::DbErr>
+where
+    C: ConnectionTrait,
+{
+    MediaMetadataRow::find_by_statement(Statement::from_sql_and_values(
+        DbBackend::Sqlite,
+        format!("SELECT length(blob) AS media_size FROM {table} WHERE id = ?"),
+        [media_id.into()],
+    ))
+    .one(connection)
+    .await
 }
 
 async fn query_media_range<C>(
@@ -21,7 +60,7 @@ async fn query_media_range<C>(
     table: &str,
     media_id: &str,
     range: &Range<u64>,
-) -> Result<Option<MediaRange>, sea_orm::DbErr>
+) -> Result<Option<MediaRangeRow>, sea_orm::DbErr>
 where
     C: ConnectionTrait,
 {
@@ -30,61 +69,87 @@ where
     let length = i64::try_from(range.end.saturating_sub(range.start)).unwrap_or(i64::MAX);
     let statement = Statement::from_sql_and_values(
         DbBackend::Sqlite,
-        format!(
-            "SELECT length(blob) AS media_size, substr(blob, ?, ?) AS blob FROM {table} WHERE id = ?"
-        ),
+        format!("SELECT substr(blob, ?, ?) AS blob, mime FROM {table} WHERE id = ?"),
         [start.into(), length.into(), media_id.into()],
     );
-    MediaRange::find_by_statement(statement)
+    MediaRangeRow::find_by_statement(statement)
         .one(connection)
         .await
 }
 
 impl System {
-    /// 获取指定媒体文件的指定范围的二进制数据
+    /// 获取指定媒体的内容、MIME 和实际范围。
     ///
-    /// 由于消息被从 inbox 迁移进 message 时不会改变 id ，因此同一个 id 既可以用于查询 agent_message_media 表，又可以用于查询 agent_inbox_media 表
+    /// 通过 [`RequestedMediaRange`] 请求完整、显式、开放或后缀区间。
+    /// 由于消息从 inbox 迁移进 message 时不会改变 id，同一个 id
+    /// 既可以用于查询 agent_message_media 表，又可以用于查询 agent_inbox_media 表。
     pub async fn get_media(
         &self,
         media_id: &str,
-        range: Range<u64>,
-    ) -> Result<Vec<u8>, GetMediaError> {
+        requested_range: RequestedMediaRange,
+    ) -> Result<MediaContent, GetMediaError> {
         self.shutdown_guard()?;
         let media_id = media_id.to_owned();
-        let media = self
-            .persistence
+        self.persistence
             .transaction(async |transaction| {
-                if let Some(media) = query_media_range(
-                    transaction,
-                    "agent_message_media",
-                    media_id.as_str(),
-                    &range,
-                )
-                .await?
-                {
-                    return Ok(Some(media));
+                for table in ["agent_message_media", "agent_inbox_media"] {
+                    let Some(metadata) =
+                        query_media_metadata(transaction, table, media_id.as_str()).await?
+                    else {
+                        continue;
+                    };
+                    // SQLite length(blob) 的返回值是非负整数。
+                    let media_size = metadata.media_size as u64;
+                    let range = match requested_range {
+                        RequestedMediaRange::Full => (0..media_size).into(),
+                        RequestedMediaRange::Range(range) => {
+                            if range.start > range.end || range.end > media_size {
+                                return Err(GetMediaError::InvalidRange {
+                                    start: range.start,
+                                    end: range.end,
+                                    media_size,
+                                });
+                            }
+                            range
+                        }
+                        RequestedMediaRange::From(start) => {
+                            if start >= media_size {
+                                return Err(GetMediaError::InvalidRange {
+                                    start,
+                                    end: start,
+                                    media_size,
+                                });
+                            }
+                            (start..media_size).into()
+                        }
+                        RequestedMediaRange::Suffix(length) => {
+                            if length == 0 || media_size == 0 {
+                                return Err(GetMediaError::InvalidRange {
+                                    start: 0,
+                                    end: 0,
+                                    media_size,
+                                });
+                            }
+                            (media_size.saturating_sub(length)..media_size).into()
+                        }
+                    };
+                    let media = query_media_range(transaction, table, media_id.as_str(), &range)
+                        .await?
+                        .expect("media metadata and range must come from the same row");
+                    return Ok(MediaContent {
+                        blob: media.blob,
+                        mime: media.mime,
+                        media_size,
+                        range,
+                    });
                 }
-
-                query_media_range(transaction, "agent_inbox_media", media_id.as_str(), &range).await
+                Err(GetMediaError::MediaNotFound { media_id })
             })
             .await
             .map_err(|error| match error {
-                TransactionError::Connection(error) | TransactionError::Transaction(error) => {
-                    GetMediaError::FailToAccessDatabase(error)
-                }
-            })?
-            .ok_or(GetMediaError::MediaNotFound { media_id })?;
-
-        // SQLite length(blob) 的返回值是非负整数。
-        let media_size = media.media_size as u64;
-        if range.start > range.end || range.end > media_size {
-            return Err(GetMediaError::InvalidRange {
-                start: range.start,
-                end: range.end,
-                media_size,
-            });
-        }
-        Ok(media.blob)
+                TransactionError::Connection(error) => GetMediaError::FailToAccessDatabase(error),
+                TransactionError::Transaction(error) => error,
+            })
     }
 
     /// 获取指定媒体文件的预览的二进制数据
@@ -147,14 +212,12 @@ pub enum GetPreviewError {
 
 #[cfg(test)]
 mod tests {
-    use std::range::Range;
-
     use sea_orm::{
         ActiveModelTrait,
         ActiveValue::{NotSet, Set},
     };
 
-    use super::{GetMediaError, GetPreviewError};
+    use super::{GetMediaError, GetPreviewError, RequestedMediaRange};
     use crate::{
         service::{
             agent_actor::AgentActorState,
@@ -164,8 +227,8 @@ mod tests {
         system::System,
     };
 
-    fn range(start: u64, end: u64) -> Range<u64> {
-        (start..end).into()
+    fn range(start: u64, end: u64) -> RequestedMediaRange {
+        RequestedMediaRange::Range((start..end).into())
     }
 
     async fn system_with_media() -> (tempfile::TempDir, System) {
@@ -258,18 +321,29 @@ mod tests {
     async fn reads_media_ranges_and_previews_from_both_tables() {
         let (_directory, system) = system_with_media().await;
 
+        let full = system
+            .get_media("message-media", RequestedMediaRange::Full)
+            .await
+            .unwrap();
+        assert_eq!(full.blob, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(full.mime, "application/octet-stream");
+        assert_eq!(full.media_size, 6);
+        assert_eq!((full.range.start, full.range.end), (0, 6));
+
         assert_eq!(
             system
                 .get_media("message-media", range(1, 4))
                 .await
-                .unwrap(),
+                .unwrap()
+                .blob,
             vec![1, 2, 3]
         );
         assert_eq!(
             system
                 .get_media("message-media", range(0, 6))
                 .await
-                .unwrap(),
+                .unwrap()
+                .blob,
             vec![0, 1, 2, 3, 4, 5]
         );
         assert!(
@@ -277,10 +351,15 @@ mod tests {
                 .get_media("message-media", range(6, 6))
                 .await
                 .unwrap()
+                .blob
                 .is_empty()
         );
         assert_eq!(
-            system.get_media("inbox-media", range(0, 3)).await.unwrap(),
+            system
+                .get_media("inbox-media", range(0, 3))
+                .await
+                .unwrap()
+                .blob,
             vec![10, 11, 12]
         );
         assert_eq!(

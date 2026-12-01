@@ -1,6 +1,13 @@
 use serde::Serialize;
 
-use crate::{service::{agent_actor::AgentActorState, persistence::entity, provider_store::types::{Format, Preset}}, types::NetworkParameter};
+use crate::{
+    service::{
+        agent_actor::AgentActorState,
+        persistence::entity,
+        provider_store::types::{Format, Preset},
+    },
+    types::NetworkParameter,
+};
 
 #[derive(Clone, Serialize)]
 pub struct AgentSanitized {

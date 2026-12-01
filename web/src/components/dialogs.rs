@@ -1,0 +1,532 @@
+use leptos::{prelude::*, task::spawn_local};
+
+use crate::{
+    api,
+    app::{AppState, Modal},
+    models::{Agent, AgentPreset, Format, Model, NetworkParameter, Preset, Provider},
+    settings::{EditorSettings, SendMode, TabMode},
+};
+
+#[component]
+pub fn ModalRoot() -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    view! {
+        {move || match app.modal.get() {
+            None => ().into_any(),
+            Some(Modal::Settings) => view! { <SettingsDialog /> }.into_any(),
+            Some(Modal::CreateAgent) => view! { <CreateAgentDialog /> }.into_any(),
+            Some(Modal::Presets) => view! { <PresetListDialog /> }.into_any(),
+            Some(Modal::PresetForm(existing)) => view! { <PresetForm existing /> }.into_any(),
+            Some(Modal::AgentConfig(agent)) => view! { <AgentConfigDialog agent /> }.into_any(),
+            Some(Modal::Preview(preview)) => view! { <super::media::AttachmentPreviewDialog preview /> }.into_any(),
+        }}
+    }
+}
+
+#[component]
+pub(super) fn Dialog(
+    title: &'static str,
+    #[prop(optional)] subtitle: &'static str,
+    children: Children,
+    on_close: impl Fn() + Clone + 'static,
+) -> impl IntoView {
+    let close_from_backdrop = on_close.clone();
+    let close_from_button = on_close.clone();
+    view! {
+        <div class="modal-layer" role="presentation">
+            <button class="modal-backdrop" aria_label="关闭对话框" on:click=move |_| close_from_backdrop()></button>
+            <section class="dialog" role="dialog" aria_modal="true" aria_label=title>
+                <header class="dialog-header">
+                    <div><h2>{title}</h2>{(!subtitle.is_empty()).then_some(view! { <p>{subtitle}</p> })}</div>
+                    <button class="icon-button" aria_label="关闭" on:click=move |_| close_from_button()>
+                        <svg viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15"/></svg>
+                    </button>
+                </header>
+                <div class="dialog-body">{children()}</div>
+            </section>
+        </div>
+    }
+}
+
+#[component]
+fn SettingsDialog() -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let close = move || app.modal.set(None);
+    view! {
+        <Dialog title="编辑器设置" subtitle="即时生效，并保存在当前浏览器的 localStorage" on_close=close>
+            <div class="settings-section">
+                <h3>"发送消息"</h3>
+                <label class="radio-card">
+                    <input type="radio" name="send-mode" checked=move || app.settings.get().send_mode == SendMode::CtrlEnter on:change=move |_| app.settings.update(|settings| settings.send_mode = SendMode::CtrlEnter) />
+                    <span><strong>"Ctrl + Enter 发送"</strong><small>"Enter 插入换行（默认，适合长文本与代码）"</small></span>
+                </label>
+                <label class="radio-card">
+                    <input type="radio" name="send-mode" checked=move || app.settings.get().send_mode == SendMode::Enter on:change=move |_| app.settings.update(|settings| settings.send_mode = SendMode::Enter) />
+                    <span><strong>"Enter 发送"</strong><small>"Shift + Enter 插入换行"</small></span>
+                </label>
+            </div>
+            <div class="settings-section">
+                <h3>"Tab 缩进"</h3>
+                <label class="radio-card">
+                    <input type="radio" name="tab-mode" checked=move || app.settings.get().tab_mode == TabMode::Spaces on:change=move |_| app.settings.update(|settings| settings.tab_mode = TabMode::Spaces) />
+                    <span><strong>"插入空格"</strong><small>"不会切换焦点；下方可设置空格数量"</small></span>
+                </label>
+                <div class="inline-setting">
+                    <label for="space-count">"空格数量"</label>
+                    <input id="space-count" type="number" min="1" max="8" value=move || app.settings.get().space_count disabled=move || app.settings.get().tab_mode != TabMode::Spaces on:input=move |event| {
+                        let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
+                        if let Ok(count) = target.value().parse::<u8>() {
+                            app.settings.update(|settings| settings.space_count = count.clamp(1, 8));
+                        }
+                    } />
+                </div>
+                <label class="radio-card">
+                    <input type="radio" name="tab-mode" checked=move || app.settings.get().tab_mode == TabMode::Tab on:change=move |_| app.settings.update(|settings| settings.tab_mode = TabMode::Tab) />
+                    <span><strong>"插入 Tab 制表符"</strong><small>"保留原始 \\t 字符"</small></span>
+                </label>
+            </div>
+            <div class="settings-note">"输入法组词期间的 Enter 永远不会触发发送。macOS 也可使用 ⌘ + Enter。"</div>
+            <div class="dialog-actions split">
+                <button class="button ghost" on:click=move |_| app.settings.set(EditorSettings::default())>"恢复默认"</button>
+                <button class="button primary" on:click=move |_| app.modal.set(None)>"完成"</button>
+            </div>
+        </Dialog>
+    }
+}
+
+#[component]
+fn PresetListDialog() -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let close = move || app.modal.set(None);
+    view! {
+        <Dialog title="Agent 预设" subtitle="保存可复用的模型、推理强度、网络超时与凭据" on_close=close>
+            <div class="preset-list">
+                <For
+                    each=move || app.presets.get()
+                    key=|preset| preset.name.clone()
+                    children=move |preset| {
+                        let edit_preset = preset.clone();
+                        let delete_preset = preset.clone();
+                        view! {
+                            <article class="preset-card">
+                                <div><h3>{preset.name.clone()}</h3><p>{preset.description.clone()}</p><code>{preset.model_id.clone()}</code></div>
+                                <div class="preset-actions">
+                                    <button class="button ghost small" on:click=move |_| app.modal.set(Some(Modal::PresetForm(Some(edit_preset.clone()))))>"编辑"</button>
+                                    <button class="button ghost small danger" on:click=move |_| {
+                                        let preset = delete_preset.clone();
+                                        let confirmed = web_sys::window().and_then(|window| window.confirm_with_message(&format!("删除预设“{}”？", preset.name)).ok()).unwrap_or(false);
+                                        if !confirmed { return; }
+                                        spawn_local(async move {
+                                            match api::delete_preset(&preset.name).await {
+                                                Ok(_) => {
+                                                    app.presets.update(|presets| presets.retain(|item| item.name != preset.name));
+                                                    app.toast("预设已删除".to_owned(), false);
+                                                }
+                                                Err(error) => app.toast(format!("删除预设失败：{error}"), true),
+                                            }
+                                        });
+                                    }>"删除"</button>
+                                </div>
+                            </article>
+                        }
+                    }
+                />
+                <div class="list-empty" hidden=move || !app.presets.with(|presets| presets.is_empty())>"还没有预设。新建一个后即可创建 Agent。"</div>
+            </div>
+            <div class="dialog-actions split">
+                <button class="button ghost" on:click=move |_| app.modal.set(None)>"关闭"</button>
+                <button class="button primary" on:click=move |_| app.modal.set(Some(Modal::PresetForm(None)))>"新建预设"</button>
+            </div>
+        </Dialog>
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NetworkSignals {
+    connection: RwSignal<String>,
+    first_token: RwSignal<String>,
+    sse: RwSignal<String>,
+    non_streaming: RwSignal<String>,
+}
+
+impl NetworkSignals {
+    fn new(parameter: &NetworkParameter) -> Self {
+        Self {
+            connection: RwSignal::new(parameter.connection_timeout.to_string()),
+            first_token: RwSignal::new(parameter.streaming_first_token_timeout.to_string()),
+            sse: RwSignal::new(parameter.streaming_sse_timeout.to_string()),
+            non_streaming: RwSignal::new(parameter.non_streaming_response_timeout.to_string()),
+        }
+    }
+
+    fn parse(self) -> Result<NetworkParameter, &'static str> {
+        let parse = |value: String| value.parse::<u64>().ok().filter(|value| *value > 0);
+        Ok(NetworkParameter {
+            connection_timeout: parse(self.connection.get_untracked())
+                .ok_or("超时必须是大于 0 的整数")?,
+            streaming_first_token_timeout: parse(self.first_token.get_untracked())
+                .ok_or("超时必须是大于 0 的整数")?,
+            streaming_sse_timeout: parse(self.sse.get_untracked())
+                .ok_or("超时必须是大于 0 的整数")?,
+            non_streaming_response_timeout: parse(self.non_streaming.get_untracked())
+                .ok_or("超时必须是大于 0 的整数")?,
+        })
+    }
+}
+
+#[component]
+fn ProviderModelFields(
+    provider_id: RwSignal<String>,
+    model_id: RwSignal<String>,
+    format: RwSignal<Format>,
+    preset: RwSignal<Preset>,
+    network: NetworkSignals,
+) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+
+    Effect::new(move |_| {
+        let providers = app.providers.get();
+        if providers.is_empty() || !provider_id.get_untracked().is_empty() {
+            return;
+        }
+        if let Some(provider) = providers.first() {
+            provider_id.set(provider.id.clone());
+            if let Some(model) = provider.models.first() {
+                apply_model_defaults(model, model_id, format, preset);
+            }
+        }
+    });
+
+    let providers_for_change = app.providers;
+    view! {
+        <div class="form-grid">
+            <label class="field full"><span>"Provider"</span>
+                <select prop:value=move || provider_id.get() on:change=move |event| {
+                    let target: web_sys::HtmlSelectElement = event.target().unwrap().unchecked_into();
+                    let selected = target.value();
+                    provider_id.set(selected.clone());
+                    if let Some(model) = providers_for_change.get_untracked().into_iter().find(|provider| provider.id == selected).and_then(|provider| provider.models.into_iter().next()) {
+                        apply_model_defaults(&model, model_id, format, preset);
+                    }
+                }>
+                    <For each=move || app.providers.get() key=|provider| provider.id.clone() children=move |provider| view! { <option value=provider.id.clone()>{provider.name}</option> } />
+                </select>
+            </label>
+            <label class="field full"><span>"模型"</span>
+                <select prop:value=move || model_id.get() on:change={
+                    move |event| {
+                        let target: web_sys::HtmlSelectElement = event.target().unwrap().unchecked_into();
+                        let selected = target.value();
+                        model_id.set(selected.clone());
+                        if let Some(model) = find_model(&app.providers.get_untracked(), &provider_id.get_untracked(), &selected) {
+                            apply_model_defaults(&model, model_id, format, preset);
+                        }
+                    }
+                }>
+                    <For each=move || selected_models(&app.providers.get(), &provider_id.get()) key=|model| model.id.clone() children=move |model| view! { <option value=model.id.clone()>{model.name}</option> } />
+                </select>
+            </label>
+            <label class="field"><span>"接口格式"</span>
+                <select prop:value=move || format!("{:?}", format.get()) on:change=move |event| {
+                    let target: web_sys::HtmlSelectElement = event.target().unwrap().unchecked_into();
+                    if let Ok(value) = serde_json::from_str(&format!("\"{}\"", target.value())) { format.set(value); }
+                }>
+                    <For each=move || selected_model(&app.providers.get(), &provider_id.get(), &model_id.get()).map(|model| model.formats).unwrap_or_default() key=|format| format!("{format:?}") children=move |value| view! { <option value=format!("{value:?}")>{value.label()}</option> } />
+                </select>
+            </label>
+            <label class="field"><span>"推理强度"</span>
+                <select prop:value=move || format!("{preset:?}", preset = preset.get()) on:change=move |event| {
+                    let target: web_sys::HtmlSelectElement = event.target().unwrap().unchecked_into();
+                    if let Ok(value) = serde_json::from_str(&format!("\"{}\"", target.value())) { preset.set(value); }
+                }>
+                    <For each=move || selected_model(&app.providers.get(), &provider_id.get(), &model_id.get()).map(|model| model.presets).unwrap_or_default() key=|preset| format!("{preset:?}") children=move |value| view! { <option value=format!("{value:?}")>{value.label()}</option> } />
+                </select>
+            </label>
+        </div>
+        <fieldset class="network-fields"><legend>"网络超时（毫秒）"</legend><div class="form-grid four">
+            <NumberField label="连接" value=network.connection />
+            <NumberField label="首个字节" value=network.first_token />
+            <NumberField label="SSE 间隔" value=network.sse />
+            <NumberField label="非流式总时限" value=network.non_streaming />
+        </div></fieldset>
+    }
+}
+
+#[component]
+fn NumberField(label: &'static str, value: RwSignal<String>) -> impl IntoView {
+    view! { <label class="field"><span>{label}</span><input type="number" min="1" step="1" prop:value=move || value.get() on:input=move |event| {
+        let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
+        value.set(target.value());
+    } /></label> }
+}
+
+fn selected_models(providers: &[Provider], provider_id: &str) -> Vec<Model> {
+    providers
+        .iter()
+        .find(|provider| provider.id == provider_id)
+        .map(|provider| provider.models.clone())
+        .unwrap_or_default()
+}
+
+fn selected_model(providers: &[Provider], provider_id: &str, model_id: &str) -> Option<Model> {
+    find_model(providers, provider_id, model_id)
+}
+
+fn find_model(providers: &[Provider], provider_id: &str, model_id: &str) -> Option<Model> {
+    providers
+        .iter()
+        .find(|provider| provider.id == provider_id)?
+        .models
+        .iter()
+        .find(|model| model.id == model_id)
+        .cloned()
+}
+
+fn apply_model_defaults(
+    model: &Model,
+    model_id: RwSignal<String>,
+    format: RwSignal<Format>,
+    preset: RwSignal<Preset>,
+) {
+    model_id.set(model.id.clone());
+    if let Some(value) = model.formats.first() {
+        format.set(*value);
+    }
+    if let Some(value) = model.presets.first() {
+        preset.set(*value);
+    }
+}
+
+#[component]
+fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let defaults = existing.clone().unwrap_or_else(|| AgentPreset {
+        name: String::new(),
+        description: String::new(),
+        provider_id: String::new(),
+        model_id: String::new(),
+        format: Format::OpenAIChatCompletions,
+        preset: Preset::Medium,
+        network_parameter: NetworkParameter::default(),
+    });
+    let name = RwSignal::new(defaults.name);
+    let description = RwSignal::new(defaults.description);
+    let provider_id = RwSignal::new(defaults.provider_id);
+    let model_id = RwSignal::new(defaults.model_id);
+    let format = RwSignal::new(defaults.format);
+    let preset = RwSignal::new(defaults.preset);
+    let key = RwSignal::new(String::new());
+    let network = NetworkSignals::new(&defaults.network_parameter);
+    let saving = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let is_edit = existing.is_some();
+    let close = move || app.modal.set(Some(Modal::Presets));
+
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let network_parameter = match network.parse() {
+            Ok(parameter) => parameter,
+            Err(message) => {
+                error.set(Some(message.to_owned()));
+                return;
+            }
+        };
+        if name.get_untracked().trim().is_empty() {
+            error.set(Some("预设名称不能为空".to_owned()));
+            return;
+        }
+        let key_value = key.get_untracked();
+        if !is_edit && key_value.is_empty() {
+            error.set(Some("新建预设必须填写 API Key".to_owned()));
+            return;
+        }
+        saving.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::upsert_preset(
+                name.get_untracked().trim(),
+                &description.get_untracked(),
+                &provider_id.get_untracked(),
+                &model_id.get_untracked(),
+                format.get_untracked(),
+                preset.get_untracked(),
+                (!key_value.is_empty()).then_some(key_value.as_str()),
+                &network_parameter,
+            )
+            .await
+            {
+                Ok(saved) => {
+                    app.presets.update(|presets| {
+                        presets.retain(|preset| preset.name != saved.name);
+                        presets.push(saved);
+                        presets.sort_by(|left, right| left.name.cmp(&right.name));
+                    });
+                    app.modal.set(Some(Modal::Presets));
+                    app.toast("预设已保存".to_owned(), false);
+                }
+                Err(api_error) => error.set(Some(api_error.to_string())),
+            }
+            saving.set(false);
+        });
+    };
+
+    view! {
+        <Dialog title=if is_edit { "编辑预设" } else { "新建预设" } subtitle="API Key 由服务端保存到操作系统 keyring，不会写入浏览器存储" on_close=close>
+            <form on:submit=save>
+                <div class="form-grid">
+                    <label class="field"><span>"预设名称"</span><input autofocus disabled=is_edit prop:value=move || name.get() on:input=move |event| name.set(event_target_value(&event)) /></label>
+                    <label class="field full"><span>"描述"</span><input prop:value=move || description.get() placeholder="可选" on:input=move |event| description.set(event_target_value(&event)) /></label>
+                </div>
+                <ProviderModelFields provider_id model_id format preset network />
+                <label class="field full key-field"><span>{if is_edit { "更新 API Key（留空则保留）" } else { "API Key" }}</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
+                <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
+                <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(Some(Modal::Presets))>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存预设" }}</button></div>
+            </form>
+        </Dialog>
+    }
+}
+
+#[component]
+fn CreateAgentDialog() -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let name = RwSignal::new(String::new());
+    let preset = RwSignal::new(
+        app.presets
+            .get_untracked()
+            .first()
+            .map(|preset| preset.name.clone())
+            .unwrap_or_default(),
+    );
+    let saving = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    Effect::new(move |_| {
+        if preset.get_untracked().is_empty()
+            && let Some(first) = app.presets.get().first()
+        {
+            preset.set(first.name.clone());
+        }
+    });
+    let close = move || app.modal.set(None);
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        saving.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::create_agent(&name.get_untracked(), &preset.get_untracked()).await {
+                Ok(agent) => {
+                    app.upsert_agent(agent.clone());
+                    app.open_agent(agent.id);
+                    app.modal.set(None);
+                }
+                Err(api_error) => error.set(Some(api_error.to_string())),
+            }
+            saving.set(false);
+        });
+    };
+    view! {
+        <Dialog title="新建 Agent" subtitle="从预设继承模型配置，随后会作为新分屏打开" on_close=close>
+            <form on:submit=save>
+                <label class="field full"><span>"名称"</span><input autofocus prop:value=move || name.get() placeholder="例如：代码审查" on:input=move |event| name.set(event_target_value(&event)) /></label>
+                <label class="field full"><span>"Agent 预设"</span><select prop:value=move || preset.get() on:change=move |event| preset.set(select_target_value(&event))><For each=move || app.presets.get() key=|preset| preset.name.clone() children=move |preset| view! { <option value=preset.name.clone()>{preset.name.clone()}</option> } /></select></label>
+                <div class="list-empty" hidden=move || !app.presets.with(|presets| presets.is_empty())>"请先创建一个 Agent 预设。"</div>
+                <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
+                <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get() || preset.with(|value| value.is_empty())>{move || if saving.get() { "创建中…" } else { "创建并打开" }}</button></div>
+            </form>
+        </Dialog>
+    }
+}
+
+#[component]
+fn AgentConfigDialog(agent: Agent) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let provider_id = RwSignal::new(agent.provider_id.clone());
+    let model_id = RwSignal::new(agent.model_id.clone());
+    let format = RwSignal::new(agent.format);
+    let preset = RwSignal::new(agent.preset);
+    let key = RwSignal::new(String::new());
+    let network = NetworkSignals::new(&agent.network_parameter);
+    let saving = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let agent_name = agent.name.clone();
+    let close = move || app.modal.set(None);
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let network_parameter = match network.parse() {
+            Ok(parameter) => parameter,
+            Err(message) => {
+                error.set(Some(message.to_owned()));
+                return;
+            }
+        };
+        saving.set(true);
+        let id = agent.id.clone();
+        let key_value = key.get_untracked();
+        spawn_local(async move {
+            match api::config_agent(
+                &id,
+                &provider_id.get_untracked(),
+                &model_id.get_untracked(),
+                format.get_untracked(),
+                preset.get_untracked(),
+                (!key_value.is_empty()).then_some(key_value.as_str()),
+                &network_parameter,
+            )
+            .await
+            {
+                Ok(saved) => {
+                    app.upsert_agent(saved);
+                    app.modal.set(None);
+                    app.toast("Agent 配置已保存".to_owned(), false);
+                }
+                Err(api_error) => error.set(Some(api_error.to_string())),
+            }
+            saving.set(false);
+        });
+    };
+    view! {
+        <Dialog title="配置 Agent" subtitle="仅允许配置离线且未归档的 Agent" on_close=close>
+            <form on:submit=save>
+                <div class="config-agent-name">"正在配置 "<strong>{agent_name}</strong></div>
+                <ProviderModelFields provider_id model_id format preset network />
+                <label class="field full key-field"><span>"更新 API Key（留空则保留）"</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
+                <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
+                <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存配置" }}</button></div>
+            </form>
+        </Dialog>
+    }
+}
+
+fn event_target_value(event: &web_sys::Event) -> String {
+    use wasm_bindgen::JsCast;
+    event
+        .target()
+        .unwrap()
+        .unchecked_into::<web_sys::HtmlInputElement>()
+        .value()
+}
+
+fn select_target_value(event: &web_sys::Event) -> String {
+    use wasm_bindgen::JsCast;
+    event
+        .target()
+        .unwrap()
+        .unchecked_into::<web_sys::HtmlSelectElement>()
+        .value()
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
+}
+
+use wasm_bindgen::JsCast;
