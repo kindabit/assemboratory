@@ -1,10 +1,7 @@
 use sea_orm::{ActiveValue::Set, EntityTrait, TransactionError, TryInsertResult};
 use thiserror::Error;
 
-use crate::{
-    service::persistence::entity,
-    system::{System, SystemShuttingDown},
-};
+use crate::{service::persistence::entity, system::System};
 
 impl System {
     /// 注册一个请求
@@ -15,7 +12,6 @@ impl System {
         request_id: &str,
         operation: &str,
     ) -> Result<(), RegisterRequestError> {
-        self.shutdown_guard()?;
         let request_id = request_id.to_owned();
         let operation = operation.to_owned();
         let created_at = chrono::Utc::now().timestamp_millis();
@@ -51,8 +47,6 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum RegisterRequestError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("duplicated request")]
     DuplicatedRequest,
     #[error(transparent)]

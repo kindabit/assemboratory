@@ -351,7 +351,7 @@ async fn actor_without_work_releases_the_agent() {
 }
 
 #[tokio::test]
-async fn fatal_actor_error_requests_shutdown_without_cleaning_up_system() {
+async fn fatal_actor_error_requests_immediate_shutdown_without_cleaning_up_system() {
     let system = system_with_agent("fatal").await;
     system
         .persistence()
@@ -370,12 +370,12 @@ async fn fatal_actor_error_requests_shutdown_without_cleaning_up_system() {
 
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        system.wait_for_shutdown_request(),
+        system.wait_for_immediate_shutdown_signal(),
     )
     .await
     .unwrap();
     // Actor 只发出请求；入口协调者完成外围收尾前不会清理 System。
-    assert!(system.list_available_providers().is_ok());
+    assert!(!system.list_available_providers().is_empty());
     assert_eq!(stored_agent(&system, "fatal").await.id, "fatal");
 
     system.shutdown().await;

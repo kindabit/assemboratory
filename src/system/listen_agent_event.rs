@@ -15,7 +15,7 @@ use crate::{
         },
         persistence::entity,
     },
-    system::{System, SystemLockRequest, SystemShuttingDown},
+    system::{System, SystemLockRequest},
     types::AbstractMessageType,
 };
 
@@ -34,7 +34,6 @@ impl System {
         &self,
         agent_id: &str,
     ) -> Result<broadcast::Receiver<AgentEvent>, ListenAgentEventError> {
-        self.shutdown_guard()?;
         Ok(self.agent_event_hub.subscribe(agent_id).await?)
     }
 
@@ -45,7 +44,6 @@ impl System {
         &self,
         agent_id: &str,
     ) -> Result<AgentSnapshot, GetAgentSnapshotError> {
-        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([SystemLockRequest::AgentTransaction {
@@ -88,7 +86,6 @@ impl System {
         agent_id: &str,
         message_id: i64,
     ) -> Result<Vec<MessageVO>, GetAgentHistoryError> {
-        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([SystemLockRequest::AgentTransaction {
@@ -252,15 +249,11 @@ async fn load_inbox(
 #[derive(Error, Debug)]
 pub enum ListenAgentEventError {
     #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
-    #[error(transparent)]
     FailToSubscribeAgentEvent(#[from] SubscribeError),
 }
 
 #[derive(Error, Debug)]
 pub enum GetAgentSnapshotError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error(transparent)]
@@ -269,8 +262,6 @@ pub enum GetAgentSnapshotError {
 
 #[derive(Error, Debug)]
 pub enum GetAgentHistoryError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error(transparent)]

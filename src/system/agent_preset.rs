@@ -17,7 +17,7 @@ use crate::{
         },
         secret_store,
     },
-    system::{System, SystemLockRequest, SystemShuttingDown},
+    system::{System, SystemLockRequest},
 };
 
 #[derive(Deserialize)]
@@ -46,7 +46,6 @@ impl System {
         &self,
         parameter: UpsertAgentPresetParameter,
     ) -> Result<AgentPresetSanitized, UpsertAgentPresetError> {
-        self.shutdown_guard()?;
         if parameter.name.trim().is_empty() {
             return Err(UpsertAgentPresetError::EmptyName);
         }
@@ -169,7 +168,6 @@ impl System {
     pub async fn list_agent_presets(
         &self,
     ) -> Result<Vec<AgentPresetSanitized>, ListAgentPresetsError> {
-        self.shutdown_guard()?;
         let models = self
             .persistence
             .transaction(async |transaction| {
@@ -196,7 +194,6 @@ impl System {
         &self,
         name: &str,
     ) -> Result<AgentPresetSanitized, DeleteAgentPresetError> {
-        self.shutdown_guard()?;
         let name = name.trim();
         if name.is_empty() {
             return Err(DeleteAgentPresetError::EmptyName);
@@ -252,8 +249,6 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum UpsertAgentPresetError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent preset name must not be empty")]
     EmptyName,
     #[error("network timeouts must not be zero")]
@@ -279,15 +274,11 @@ pub enum UpsertAgentPresetError {
 #[derive(Error, Debug)]
 pub enum ListAgentPresetsError {
     #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
-    #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
 }
 
 #[derive(Error, Debug)]
 pub enum DeleteAgentPresetError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent preset name must not be empty")]
     EmptyName,
     #[error("agent preset {name} does not exist")]

@@ -27,7 +27,7 @@ use crate::{
         secret_store,
         server_event_hub::ServerEvent,
     },
-    system::{System, SystemLockRequest, SystemShuttingDown},
+    system::{System, SystemLockRequest},
     types::{AbstractMessageType, NetworkParameter},
 };
 
@@ -51,7 +51,6 @@ impl System {
         agent_name: &str,
         agent_preset_name: &str,
     ) -> Result<AgentSanitized, CreateAgentError> {
-        self.shutdown_guard()?;
         let agent_name = agent_name.trim();
         if agent_name.is_empty() {
             return Err(CreateAgentError::EmptyAgentName);
@@ -125,7 +124,6 @@ impl System {
     ///
     /// 被归档 Agent 必须 actor_running=false 并且 actor_state=NoActor
     pub async fn archive_agent(&self, agent_id: &str) -> Result<AgentSanitized, ArchiveAgentError> {
-        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([
@@ -188,7 +186,6 @@ impl System {
         &self,
         agent_id: &str,
     ) -> Result<AgentSanitized, UnarchiveAgentError> {
-        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([
@@ -292,7 +289,6 @@ impl System {
     ///
     /// 被删除的 Agent 必须已归档，删除 Agent 的同时删除连带历史消息并在 key 无人使用时从操作系统 keyring 中删除该 key
     pub async fn delete_agent(&self, agent_id: &str) -> Result<AgentSanitized, DeleteAgentError> {
-        self.shutdown_guard()?;
         let _locks = self
             .locks
             .acquire_locks([
@@ -437,7 +433,6 @@ impl System {
         agent_id: &str,
         parameter: ConfigAgentParameter,
     ) -> Result<AgentSanitized, ConfigAgentError> {
-        self.shutdown_guard()?;
         if !parameter.network_parameter.validate() {
             return Err(ConfigAgentError::InvalidNetworkTimeout);
         }
@@ -570,8 +565,6 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum CreateAgentError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent name must not be empty")]
     EmptyAgentName,
     #[error("agent preset name must not be empty")]
@@ -588,8 +581,6 @@ pub enum CreateAgentError {
 
 #[derive(Error, Debug)]
 pub enum ArchiveAgentError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is archived")]
@@ -602,8 +593,6 @@ pub enum ArchiveAgentError {
 
 #[derive(Error, Debug)]
 pub enum UnarchiveAgentError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is not archived")]
@@ -618,8 +607,6 @@ pub enum UnarchiveAgentError {
 
 #[derive(Error, Debug)]
 pub enum DeleteAgentError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is not archived")]
@@ -632,8 +619,6 @@ pub enum DeleteAgentError {
 
 #[derive(Error, Debug)]
 pub enum ConfigAgentError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("network timeouts must not be zero")]
     InvalidNetworkTimeout,
     #[error("key must not be empty")]

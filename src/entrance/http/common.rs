@@ -75,7 +75,6 @@ impl HttpError {
     fn from_register_request(error: RegisterRequestError) -> Self {
         let status = match error {
             RegisterRequestError::DuplicatedRequest => StatusCode::CONFLICT,
-            RegisterRequestError::ShuttingDown(_) => StatusCode::SERVICE_UNAVAILABLE,
             RegisterRequestError::FailToAccessDatabase(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self {

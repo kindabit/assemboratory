@@ -34,7 +34,7 @@ pub fn spawn_agent_actor(system: System, agent_id: String) -> Result<(), SpawnAg
 
         if let Some(error) = error {
             tracing::error!(agent_id = %agent_id, error = %error, "agent actor terminated abnormally");
-            system.request_shutdown();
+            system.request_immediate_shutdown();
         }
     });
     Ok(())

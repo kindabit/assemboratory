@@ -1,7 +1,3 @@
-//! 关于 System 的备忘
-//!
-//! 公开业务接口都需要调用 [`System::shutdown_guard`]
-
 pub mod accepted_request;
 pub mod agent;
 pub mod agent_preset;
@@ -16,7 +12,7 @@ use std::sync::Arc;
 
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionError};
 use thiserror::Error;
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -48,18 +44,17 @@ pub struct System {
 
     server_event_hub: Arc<ServerEventHub>,
 
-    /// 内部致命错误通过它请求进程入口开始关闭，不直接清理 System。
-    shutdown_request: CancellationToken,
+    /// 内部致命错误通过它请求进程入口立即关闭，不直接清理 System。
+    immediate_shutdown_signal: CancellationToken,
 
-    /// 写锁覆盖整个清理过程，内部状态记录清理是否已经完成。
-    shutdown_state: Arc<RwLock<ShutdownState>>,
+    /// Actor 达到安全状态后，通过它通知入口可以执行 EOF 等安全关闭流程。
+    safe_shutdown_signal: CancellationToken,
+
+    /// 锁覆盖整个清理过程，布尔值记录清理是否已经完成。
+    shutdown_complete: Arc<Mutex<bool>>,
 }
 
-enum ShutdownState {
-    Running,
-    ShuttingDown,
-    Complete,
-}
+const SAFE_SHUTDOWN_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl System {
     pub async fn new(database_url: &str) -> Result<Self, NewError> {
@@ -73,8 +68,9 @@ impl System {
             agent_command_hub: Arc::new(AgentCommandHub::new()),
             agent_event_hub: Arc::new(AgentEventHub::new()),
             server_event_hub: Arc::new(ServerEventHub::new()),
-            shutdown_request: CancellationToken::new(),
-            shutdown_state: Arc::new(RwLock::new(ShutdownState::Running)),
+            immediate_shutdown_signal: CancellationToken::new(),
+            safe_shutdown_signal: CancellationToken::new(),
+            shutdown_complete: Arc::new(Mutex::new(false)),
         };
         let agents = system
             .persistence
@@ -192,44 +188,86 @@ impl System {
         &self.server_event_hub
     }
 
-    fn shutdown_guard(&self) -> Result<(), SystemShuttingDown> {
-        let Ok(state) = self.shutdown_state.try_read() else {
-            return Err(SystemShuttingDown);
-        };
-        if matches!(*state, ShutdownState::Running) {
-            Ok(())
-        } else {
-            Err(SystemShuttingDown)
+    pub(crate) fn request_immediate_shutdown(&self) {
+        self.immediate_shutdown_signal.cancel();
+    }
+
+    /// 等待 System 内部发出立即关闭信号。
+    ///
+    /// 入口协调者应在收到信号后先关闭所有入口，再调用 [`System::shutdown`]。
+    pub async fn wait_for_immediate_shutdown_signal(&self) {
+        self.immediate_shutdown_signal.cancelled().await;
+    }
+
+    /// 等待 Actor 达到安全关闭状态。
+    ///
+    /// 只有启动 [`System::run_safe_shutdown_polling`] 后才会收到这个信号。
+    pub async fn wait_for_safe_shutdown_signal(&self) {
+        self.safe_shutdown_signal.cancelled().await;
+    }
+
+    /// 轮询 Actor 状态，直到不再存在 Running、Pausing 或 Stopping 的在线 Actor。
+    ///
+    /// 调用前必须关闭所有可能产生新 Actor 工作的入口。Paused 和 Stopped 是在线但安全的
+    /// 状态；Running Actor 可以进入 NoActor，也可以响应已有命令进入 Paused 或 Stopped。
+    /// 数据库检查失败会转为立即关闭信号，避免入口永久等待。
+    pub async fn run_safe_shutdown_polling(&self) {
+        loop {
+            match self.has_active_actors().await {
+                Ok(true) => tokio::time::sleep(SAFE_SHUTDOWN_POLL_INTERVAL).await,
+                Ok(false) => {
+                    self.safe_shutdown_signal.cancel();
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(%error, "failed to inspect actors during safe shutdown");
+                    self.request_immediate_shutdown();
+                    return;
+                }
+            }
         }
     }
 
-    pub(crate) fn request_shutdown(&self) {
-        self.shutdown_request.cancel();
-    }
-
-    /// 等待 System 内部发出关闭请求。
-    ///
-    /// 入口协调者应在收到请求后先关闭所有入口，再调用 [`System::shutdown`]。
-    pub async fn wait_for_shutdown_request(&self) {
-        self.shutdown_request.cancelled().await;
+    async fn has_active_actors(&self) -> Result<bool, sea_orm::DbErr> {
+        let result = self
+            .persistence
+            .transaction(async |transaction| {
+                entity::agent::Entity::find()
+                    .filter(entity::agent::Column::ActorRunning.eq(true))
+                    .filter(entity::agent::Column::ActorState.is_in([
+                        AgentActorState::Running.to_string(),
+                        AgentActorState::Pausing.to_string(),
+                        AgentActorState::Stopping.to_string(),
+                    ]))
+                    .one(transaction)
+                    .await
+                    .map(|agent| agent.is_some())
+            })
+            .await;
+        match result {
+            Ok(active) => Ok(active),
+            Err(TransactionError::Connection(error) | TransactionError::Transaction(error)) => {
+                Err(error)
+            }
+        }
     }
 
     /// 清理系统资源。调用方负责先关闭入口，并决定进程何时以及如何退出。
     ///
     /// 并发调用会等待同一次清理完成。
     pub async fn shutdown(&self) {
-        let mut state = self.shutdown_state.write().await;
-        if !matches!(*state, ShutdownState::Complete) {
-            *state = ShutdownState::ShuttingDown;
-
-            self.agent_command_hub.clear_all().await;
-            self.agent_event_hub.close_all().await;
-            if let Err(error) = self.persistence.close().await {
-                tracing::error!(error = %error, "failed to close database during shutdown");
-            }
-
-            *state = ShutdownState::Complete;
+        let mut complete = self.shutdown_complete.lock().await;
+        if *complete {
+            return;
         }
+
+        self.agent_command_hub.clear_all().await;
+        self.agent_event_hub.close_all().await;
+        if let Err(error) = self.persistence.close().await {
+            tracing::error!(error = %error, "failed to close database during shutdown");
+        }
+
+        *complete = true;
     }
 }
 
@@ -329,10 +367,6 @@ pub enum SystemLockRequest {
     ServerEventHub,
 }
 
-#[derive(Clone, Copy, Error, Debug)]
-#[error("system is shutting down")]
-pub struct SystemShuttingDown;
-
 #[derive(Error, Debug)]
 pub enum NewError {
     #[error(transparent)]
@@ -357,18 +391,12 @@ mod tests {
     use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
     use tokio::sync::broadcast::error::TryRecvError;
 
-    use super::{
-        ShutdownState, System, SystemLockRequest, SystemLocks, agent::ConfigAgentParameter,
-        agent_preset::UpsertAgentPresetParameter,
-    };
-    use crate::{
-        service::{
-            agent_actor::AgentActorState,
-            agent_command_hub::AgentCommand,
-            persistence::entity,
-            provider_store::types::{Format, Preset},
-        },
-        types::{AbstractUserMessage, NetworkParameter},
+    use super::{SAFE_SHUTDOWN_POLL_INTERVAL, System, SystemLockRequest, SystemLocks};
+    use crate::service::{
+        agent_actor::AgentActorState,
+        agent_command_hub::AgentCommand,
+        persistence::entity,
+        provider_store::types::{Format, Preset},
     };
 
     #[tokio::test]
@@ -507,15 +535,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_request_notifies_waiters_without_cleaning_up_system() {
+    async fn immediate_shutdown_signal_notifies_waiters_without_cleaning_up_system() {
         let system = System::new("sqlite::memory:").await.unwrap();
         let waiter = tokio::spawn({
             let system = system.clone();
-            async move { system.wait_for_shutdown_request().await }
+            async move { system.wait_for_immediate_shutdown_signal().await }
         });
         tokio::task::yield_now().await;
 
-        system.request_shutdown();
+        system.request_immediate_shutdown();
         tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
             .await
             .unwrap()
@@ -523,98 +551,87 @@ mod tests {
         // 请求状态会保留，晚开始等待的入口协调者也不会错过。
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
-            system.wait_for_shutdown_request(),
+            system.wait_for_immediate_shutdown_signal(),
         )
         .await
         .unwrap();
-        assert!(system.list_available_providers().is_ok());
+        assert!(!system.list_available_providers().is_empty());
 
         system.shutdown().await;
     }
 
     #[tokio::test]
-    async fn all_public_interfaces_reject_calls_after_shutdown_starts() {
-        fn assert_shutting_down<T, E: std::fmt::Display>(result: Result<T, E>) {
-            let Err(error) = result else {
-                panic!("public interface unexpectedly succeeded during shutdown");
-            };
-            assert_eq!(error.to_string(), "system is shutting down");
-        }
-
+    async fn safe_shutdown_polling_waits_for_all_active_actor_states() {
         let system = System::new("sqlite::memory:").await.unwrap();
-        let read_guard = system.shutdown_state.read().await;
-        assert!(system.list_available_providers().is_ok());
-        drop(read_guard);
+        for (id, running, state) in [
+            ("running-exit", true, AgentActorState::Running),
+            ("running-pause", true, AgentActorState::Running),
+            ("pausing", true, AgentActorState::Pausing),
+            ("stopping", true, AgentActorState::Stopping),
+            ("paused", true, AgentActorState::Paused),
+            ("stopped", true, AgentActorState::Stopped),
+        ] {
+            insert_agent(&system, id, running, state, false).await;
+        }
+        let polling_task = tokio::spawn({
+            let system = system.clone();
+            async move { system.run_safe_shutdown_polling().await }
+        });
 
-        // 直接置入清理中状态，覆盖尚未完成清理时所有公开接口的行为。
-        *system.shutdown_state.write().await = ShutdownState::ShuttingDown;
-        let network_parameter = || NetworkParameter {
-            connection_timeout: 1000,
-            streaming_first_token_timeout: 1000,
-            streaming_sse_timeout: 1000,
-            non_streaming_response_timeout: 1000,
-        };
+        // Paused 和 Stopped 不会阻止关闭，但其余活动状态必须继续等待。
+        tokio::time::sleep(SAFE_SHUTDOWN_POLL_INTERVAL * 2).await;
+        assert!(!system.safe_shutdown_signal.is_cancelled());
 
-        assert_shutting_down(system.list_available_providers());
-        assert_shutting_down(
-            system
-                .upsert_agent_preset(UpsertAgentPresetParameter {
-                    name: "preset".to_owned(),
-                    description: String::new(),
-                    provider_id: "provider".to_owned(),
-                    model_id: "model".to_owned(),
-                    format: Format::OpenAIChatCompletions,
-                    preset: Preset::Off,
-                    key: None,
-                    network_parameter: network_parameter(),
-                })
-                .await,
-        );
-        assert_shutting_down(system.list_agent_presets().await);
-        assert_shutting_down(system.delete_agent_preset("preset").await);
-        assert_shutting_down(system.create_agent("agent", "preset").await);
-        assert_shutting_down(system.archive_agent("agent").await);
-        assert_shutting_down(system.unarchive_agent("agent").await);
-        assert_shutting_down(system.delete_agent("agent").await);
-        assert_shutting_down(
-            system
-                .config_agent(
-                    "agent",
-                    ConfigAgentParameter {
-                        provider_id: "provider".to_owned(),
-                        model_id: "model".to_owned(),
-                        format: Format::OpenAIChatCompletions,
-                        preset: Preset::Off,
-                        key: None,
-                        network_parameter: network_parameter(),
-                    },
-                )
-                .await,
-        );
-        assert_shutting_down(
-            system
-                .message_agent(
-                    "agent",
-                    AbstractUserMessage {
-                        text: "message".to_owned(),
-                        media_list: Vec::new(),
-                    },
-                    Vec::new(),
-                )
-                .await,
-        );
-        assert_shutting_down(system.command_agent("agent", AgentCommand::Stop).await);
-        assert_shutting_down(system.listen_agent_event("agent").await);
-        assert_shutting_down(system.get_agent_snapshot("agent").await);
-        assert_shutting_down(system.get_agent_history("agent", 0).await);
-        assert_shutting_down(system.listen_server_event().await);
-        assert_shutting_down(system.list_agents().await);
-        assert_shutting_down(
-            system
-                .get_media("media", crate::system::blob::RequestedMediaRange::Full)
-                .await,
-        );
-        assert_shutting_down(system.get_preview("media").await);
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                for (id, running, state) in [
+                    ("running-exit", false, AgentActorState::NoActor),
+                    ("running-pause", true, AgentActorState::Paused),
+                    ("pausing", true, AgentActorState::Paused),
+                    ("stopping", true, AgentActorState::Stopped),
+                ] {
+                    entity::agent::ActiveModel {
+                        id: Set(id.to_owned()),
+                        actor_running: Set(running),
+                        actor_state: Set(state.to_string()),
+                        ..Default::default()
+                    }
+                    .update(transaction)
+                    .await?;
+                }
+                Ok::<(), sea_orm::DbErr>(())
+            })
+            .await
+            .unwrap();
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            system.wait_for_safe_shutdown_signal(),
+        )
+        .await
+        .unwrap();
+        polling_task.await.unwrap();
+        system.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn safe_shutdown_polling_failure_requests_immediate_shutdown() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        system.shutdown().await;
+
+        let polling_task = tokio::spawn({
+            let system = system.clone();
+            async move { system.run_safe_shutdown_polling().await }
+        });
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            system.wait_for_immediate_shutdown_signal(),
+        )
+        .await
+        .unwrap();
+        assert!(!system.safe_shutdown_signal.is_cancelled());
+        polling_task.await.unwrap();
     }
 
     #[tokio::test]

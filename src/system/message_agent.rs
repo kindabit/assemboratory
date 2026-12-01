@@ -13,7 +13,7 @@ use crate::{
         provider_store::ValidateInputModalityError,
         server_event_hub::ServerEvent,
     },
-    system::{System, SystemLockRequest, SystemShuttingDown},
+    system::{System, SystemLockRequest},
     types::{AbstractMessageType, AbstractUserMessage},
 };
 
@@ -121,7 +121,6 @@ impl System {
         user_message: AbstractUserMessage,
         previews: Vec<Option<Vec<u8>>>,
     ) -> Result<(), MessageAgentError> {
-        self.shutdown_guard()?;
         validate_message(&user_message, &previews)?;
 
         // Agent 锁串行化 inbox 写入和 actor_running 抢占；事件锁保证事件顺序与事务提交顺序一致。
@@ -272,8 +271,6 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum MessageAgentError {
-    #[error(transparent)]
-    ShuttingDown(#[from] SystemShuttingDown),
     #[error("message text must not be empty")]
     EmptyText,
     #[error("media at index {index} has invalid MIME type {mime:?}")]
