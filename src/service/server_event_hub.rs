@@ -5,7 +5,6 @@ use crate::service::persistence::derived::AgentSanitized;
 
 #[derive(Clone, Serialize)]
 pub enum ServerEvent {
-    Shutdown,
     AgentCreate { agent: AgentSanitized },
     AgentUpdate { agent: AgentSanitized },
     AgentDelete { agent_id: String },

@@ -1,6 +1,6 @@
 //! 关于 System 的备忘
 //!
-//! 公开接口都需要调用 [`System::shutdown_guard`]
+//! 公开业务接口都需要调用 [`System::shutdown_guard`]
 
 pub mod accepted_request;
 pub mod agent;
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionError};
 use thiserror::Error;
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     service::{
@@ -25,7 +26,7 @@ use crate::{
         agent_event_hub::{AgentEventHub, CreateTopicError},
         persistence::{self, Persistence, entity},
         provider_store::{self, ProviderStore},
-        server_event_hub::{ServerEvent, ServerEventHub},
+        server_event_hub::ServerEventHub,
         tool_store::{self, ToolStore},
     },
     types::LockRegistry,
@@ -46,6 +47,9 @@ pub struct System {
     agent_event_hub: Arc<AgentEventHub>,
 
     server_event_hub: Arc<ServerEventHub>,
+
+    /// 内部致命错误通过它请求进程入口开始关闭，不直接清理 System。
+    shutdown_request: CancellationToken,
 
     /// 写锁覆盖整个清理过程，内部状态记录清理是否已经完成。
     shutdown_state: Arc<RwLock<ShutdownState>>,
@@ -69,6 +73,7 @@ impl System {
             agent_command_hub: Arc::new(AgentCommandHub::new()),
             agent_event_hub: Arc::new(AgentEventHub::new()),
             server_event_hub: Arc::new(ServerEventHub::new()),
+            shutdown_request: CancellationToken::new(),
             shutdown_state: Arc::new(RwLock::new(ShutdownState::Running)),
         };
         let agents = system
@@ -198,10 +203,21 @@ impl System {
         }
     }
 
-    /// 清理系统资源、广播关机事件，然后不依赖入口直接终止进程。
+    pub(crate) fn request_shutdown(&self) {
+        self.shutdown_request.cancel();
+    }
+
+    /// 等待 System 内部发出关闭请求。
+    ///
+    /// 入口协调者应在收到请求后先关闭所有入口，再调用 [`System::shutdown`]。
+    pub async fn wait_for_shutdown_request(&self) {
+        self.shutdown_request.cancelled().await;
+    }
+
+    /// 清理系统资源。调用方负责先关闭入口，并决定进程何时以及如何退出。
     ///
     /// 并发调用会等待同一次清理完成。
-    pub(crate) async fn shutdown(&self) -> ! {
+    pub async fn shutdown(&self) {
         let mut state = self.shutdown_state.write().await;
         if !matches!(*state, ShutdownState::Complete) {
             *state = ShutdownState::ShuttingDown;
@@ -212,15 +228,8 @@ impl System {
                 tracing::error!(error = %error, "failed to close database during shutdown");
             }
 
-            // 外部监听者收到 Shutdown 后可能立即停止运行时，因此先完成资源清理。
-            let _locks = self
-                .locks
-                .acquire_locks([SystemLockRequest::ServerEventHub])
-                .await;
-            self.server_event_hub.publish(ServerEvent::Shutdown);
             *state = ShutdownState::Complete;
         }
-        std::process::exit(1);
     }
 }
 
@@ -474,44 +483,53 @@ mod tests {
             .await
             .unwrap();
         let mut agent_events = system.agent_event_hub().subscribe("offline").await.unwrap();
-        let shutdown_lock = system
-            .locks()
-            .acquire_locks([SystemLockRequest::ServerEventHub])
-            .await;
-        let shutdown_task = tokio::spawn({
-            let system = system.clone();
-            async move { system.shutdown().await }
-        });
 
-        // 等数据库关闭；测试持有的服务器事件锁会阻止 shutdown 广播并退出进程。
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let result = system
-                    .persistence()
-                    .transaction(async |_| Ok::<(), sea_orm::DbErr>(()))
-                    .await;
-                if result.is_err() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        system.shutdown().await;
+        // 已完成后的重复调用不需要再次清理，也不应终止进程。
+        system.shutdown().await;
 
+        assert!(
+            system
+                .persistence()
+                .transaction(async |_| Ok::<(), sea_orm::DbErr>(()))
+                .await
+                .is_err()
+        );
         assert!(system.agent_event_hub().subscribe("offline").await.is_err());
         assert!(matches!(agent_events.try_recv(), Err(TryRecvError::Closed)));
         assert!(system.list_agents().await.is_err());
-        assert!(!shutdown_task.is_finished());
-        shutdown_task.abort();
-        assert!(shutdown_task.await.unwrap_err().is_cancelled());
-        drop(shutdown_lock);
 
         // 重新打开数据库，确认关闭前提交的数据仍然可读。
         let reopened = System::new(&url).await.unwrap();
         let agents = reopened.list_agents().await.unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].id, "offline");
+    }
+
+    #[tokio::test]
+    async fn shutdown_request_notifies_waiters_without_cleaning_up_system() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        let waiter = tokio::spawn({
+            let system = system.clone();
+            async move { system.wait_for_shutdown_request().await }
+        });
+        tokio::task::yield_now().await;
+
+        system.request_shutdown();
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        // 请求状态会保留，晚开始等待的入口协调者也不会错过。
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            system.wait_for_shutdown_request(),
+        )
+        .await
+        .unwrap();
+        assert!(system.list_available_providers().is_ok());
+
+        system.shutdown().await;
     }
 
     #[tokio::test]
@@ -528,25 +546,8 @@ mod tests {
         assert!(system.list_available_providers().is_ok());
         drop(read_guard);
 
-        let shutdown_lock = system
-            .locks()
-            .acquire_locks([SystemLockRequest::ServerEventHub])
-            .await;
-        let shutdown_task = tokio::spawn({
-            let system = system.clone();
-            async move { system.shutdown().await }
-        });
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while system
-                .shutdown_state
-                .try_read()
-                .is_ok_and(|state| matches!(*state, ShutdownState::Running))
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        // 直接置入清理中状态，覆盖尚未完成清理时所有公开接口的行为。
+        *system.shutdown_state.write().await = ShutdownState::ShuttingDown;
         let network_parameter = || NetworkParameter {
             connection_timeout: 1000,
             streaming_first_token_timeout: 1000,
@@ -614,11 +615,6 @@ mod tests {
                 .await,
         );
         assert_shutting_down(system.get_preview("media").await);
-
-        assert!(!shutdown_task.is_finished());
-        shutdown_task.abort();
-        assert!(shutdown_task.await.unwrap_err().is_cancelled());
-        drop(shutdown_lock);
     }
 
     #[tokio::test]

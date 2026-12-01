@@ -251,7 +251,6 @@ pub enum AgentEvent {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ServerEvent {
-    Shutdown,
     AgentCreate { agent: Agent },
     AgentUpdate { agent: Agent },
     AgentDelete { agent_id: String },

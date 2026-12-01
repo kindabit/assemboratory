@@ -350,31 +350,8 @@ async fn actor_without_work_releases_the_agent() {
     assert_eq!(agent.error, None);
 }
 
-#[test]
-fn fatal_actor_error_terminates_process() {
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("service::agent_actor::tests::fatal_actor_error_process_child")
-        .arg("--exact")
-        .arg("--nocapture")
-        .env("ASSEMBBORATORY_FATAL_ACTOR_TEST_CHILD", "1")
-        .output()
-        .unwrap();
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "child stdout:\n{}\nchild stderr:\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 #[tokio::test]
-async fn fatal_actor_error_process_child() {
-    if std::env::var_os("ASSEMBBORATORY_FATAL_ACTOR_TEST_CHILD").is_none() {
-        return;
-    }
-
+async fn fatal_actor_error_requests_shutdown_without_cleaning_up_system() {
     let system = system_with_agent("fatal").await;
     system
         .persistence()
@@ -391,13 +368,17 @@ async fn fatal_actor_error_process_child() {
         .unwrap();
     spawn_agent_actor(system.clone(), "fatal".to_owned()).unwrap();
 
-    // 正常路径不会返回：Actor 完成清理和事件广播后会直接结束这个子进程。
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        std::future::pending::<()>(),
+        system.wait_for_shutdown_request(),
     )
     .await
     .unwrap();
+    // Actor 只发出请求；入口协调者完成外围收尾前不会清理 System。
+    assert!(system.list_available_providers().is_ok());
+    assert_eq!(stored_agent(&system, "fatal").await.id, "fatal");
+
+    system.shutdown().await;
 }
 
 #[tokio::test]

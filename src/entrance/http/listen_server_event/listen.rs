@@ -1,15 +1,19 @@
 use axum::{extract::State, response::Response};
 
-use super::super::common::{HttpError, execute, sse_response};
-use crate::System;
+use super::super::{
+    HttpState,
+    common::{HttpError, execute, sse_response},
+};
 
 #[axum::debug_handler]
-pub async fn listen_server_event(State(system): State<System>) -> Result<Response, HttpError> {
+pub async fn listen_server_event(
+    State(HttpState { system, shutdown }): State<HttpState>,
+) -> Result<Response, HttpError> {
     execute(async move {
         system
             .listen_server_event()
             .await
-            .map(sse_response)
+            .map(|receiver| sse_response(receiver, shutdown))
             .map_err(HttpError::internal)
     })
     .await

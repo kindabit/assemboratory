@@ -14,6 +14,7 @@ use futures_util::{Stream, StreamExt, stream};
 use serde::Serialize;
 use serde_json::json;
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio_util::sync::CancellationToken;
 
 use crate::{System, system::accepted_request::RegisterRequestError};
 
@@ -133,7 +134,7 @@ where
     .await
 }
 
-pub fn sse_response<T>(receiver: broadcast::Receiver<T>) -> Response
+pub fn sse_response<T>(receiver: broadcast::Receiver<T>, shutdown: CancellationToken) -> Response
 where
     T: Clone + Serialize + Send + 'static,
 {
@@ -141,7 +142,7 @@ where
     // 让前端无需等待 15 秒 keep-alive 即可继续获取列表/快照；注释不是业务事件。
     let events =
         stream::once(async { Ok::<Event, Infallible>(Event::default().comment("subscribed")) })
-            .chain(broadcast_event_stream(receiver));
+            .chain(broadcast_event_stream(receiver, shutdown));
     let mut response = Sse::new(events)
         .keep_alive(
             KeepAlive::default()
@@ -161,28 +162,37 @@ where
 
 fn broadcast_event_stream<T>(
     receiver: broadcast::Receiver<T>,
+    shutdown: CancellationToken,
 ) -> impl Stream<Item = Result<Event, Infallible>> + Send
 where
     T: Clone + Serialize + Send + 'static,
 {
-    stream::unfold(receiver, |mut receiver| async move {
-        match receiver.recv().await {
-            Ok(event) => {
-                let event = match Event::default().json_data(event) {
-                    Ok(event) => event,
-                    Err(error) => error_event(format!("failed to serialize event: {error}")),
-                };
-                Some((Ok(event), receiver))
+    stream::unfold(
+        (receiver, shutdown),
+        |(mut receiver, shutdown)| async move {
+            let received = tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return None,
+                received = receiver.recv() => received,
+            };
+            match received {
+                Ok(event) => {
+                    let event = match Event::default().json_data(event) {
+                        Ok(event) => event,
+                        Err(error) => error_event(format!("failed to serialize event: {error}")),
+                    };
+                    Some((Ok(event), (receiver, shutdown)))
+                }
+                Err(RecvError::Lagged(skipped)) => Some((
+                    Ok(error_event(format!(
+                        "event receiver lagged; skipped {skipped} events"
+                    ))),
+                    (receiver, shutdown),
+                )),
+                Err(RecvError::Closed) => None,
             }
-            Err(RecvError::Lagged(skipped)) => Some((
-                Ok(error_event(format!(
-                    "event receiver lagged; skipped {skipped} events"
-                ))),
-                receiver,
-            )),
-            Err(RecvError::Closed) => None,
-        }
-    })
+        },
+    )
 }
 
 fn error_event(message: String) -> Event {

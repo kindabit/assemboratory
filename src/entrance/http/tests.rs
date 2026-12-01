@@ -8,6 +8,7 @@ use axum::{
 use http_body_util::BodyExt;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use super::router;
@@ -229,7 +230,7 @@ async fn next_sse_frame(response: Response<Body>) -> String {
 #[tokio::test]
 async fn sse_emits_a_non_data_subscription_frame_immediately() {
     let system = System::new("sqlite::memory:").await.unwrap();
-    let app = router(system);
+    let app = router(system, CancellationToken::new());
     let response = post(&app, "/server/listen-server-event", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
@@ -253,10 +254,26 @@ async fn sse_emits_a_non_data_subscription_frame_immediately() {
 }
 
 #[tokio::test]
+async fn sse_ends_when_http_shutdown_is_cancelled() {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    let shutdown = CancellationToken::new();
+    let app = router(system, shutdown.clone());
+    let response = post(&app, "/server/listen-server-event", None).await;
+    let body = response.into_body();
+
+    shutdown.cancel();
+    // SSE 不等待 System 清理，也不依赖事件 topic 关闭。
+    tokio::time::timeout(Duration::from_secs(2), body.collect())
+        .await
+        .expect("SSE must end when HTTP shutdown starts")
+        .unwrap();
+}
+
+#[tokio::test]
 async fn every_system_interface_is_available_over_http() {
     let system = System::new("sqlite::memory:").await.unwrap();
     insert_presets(&system).await;
-    let app = router(system.clone());
+    let app = router(system.clone(), CancellationToken::new());
 
     let providers = successful_json(&app, "/provider/list-available-provider", None).await;
     assert!(

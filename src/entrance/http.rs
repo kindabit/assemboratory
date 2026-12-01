@@ -13,28 +13,44 @@ mod tests;
 
 use axum::{
     Router,
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, FromRef},
     middleware,
     routing::{get, post},
 };
 use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::System;
 
+#[derive(Clone)]
+pub(crate) struct HttpState {
+    system: System,
+    shutdown: CancellationToken,
+}
+
+impl FromRef<HttpState> for System {
+    fn from_ref(state: &HttpState) -> Self {
+        state.system.clone()
+    }
+}
+
 pub async fn run_http_entrance(
     system: System,
     address: &str,
+    shutdown: CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let listener = TcpListener::bind(address).await?;
     tracing::info!("Assemboratory server listening on http://{address}");
 
-    axum::serve(listener, router(system)).await?;
+    axum::serve(listener, router(system, shutdown.clone()))
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await?;
 
     Ok(())
 }
 
-fn router(system: System) -> Router {
+fn router(system: System, shutdown: CancellationToken) -> Router {
     Router::new()
         .route(
             "/provider/list-available-provider",
@@ -110,5 +126,5 @@ fn router(system: System) -> Router {
             ServeDir::new("web/dist").not_found_service(ServeFile::new("web/dist/index.html")),
         )
         .layer(middleware::from_fn(common::request_id_middleware))
-        .with_state(system)
+        .with_state(HttpState { system, shutdown })
 }

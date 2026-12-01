@@ -318,10 +318,6 @@ fn apply_server_event(app: AppState, value: Value) {
         }
     };
     match event {
-        ServerEvent::Shutdown => {
-            app.server_status.set(ConnectionStatus::Offline);
-            app.toast("服务端正在关闭".to_owned(), true);
-        }
         ServerEvent::AgentCreate { agent } | ServerEvent::AgentUpdate { agent } => {
             app.upsert_agent(agent)
         }

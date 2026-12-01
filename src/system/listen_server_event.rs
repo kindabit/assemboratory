@@ -58,7 +58,7 @@ pub enum ListAgentsError {
 mod tests {
     use tokio::sync::broadcast::error::TryRecvError;
 
-    use crate::{service::server_event_hub::ServerEvent, system::System};
+    use crate::system::System;
 
     #[tokio::test]
     async fn subscribing_does_not_emit_an_initial_agent_list() {
@@ -74,8 +74,5 @@ mod tests {
         let mut receiver = system.listen_server_event().await.unwrap();
         assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
         assert!(system.list_agents().await.unwrap().is_empty());
-
-        system.server_event_hub().publish(ServerEvent::Shutdown);
-        assert!(matches!(receiver.try_recv(), Ok(ServerEvent::Shutdown)));
     }
 }
