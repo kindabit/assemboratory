@@ -3,6 +3,7 @@ use sea_orm::{
     ActiveValue::{NotSet, Set},
     ColumnTrait, EntityTrait, QueryFilter, QueryOrder,
 };
+use thiserror::Error;
 
 use crate::{
     service::{
@@ -25,14 +26,15 @@ use crate::{
 use super::{
     command::{
         OperationCommandAction, apply_operation_command, apply_running_command,
-        receive_latest_command,
+        receive_latest_command, take_latest_command,
     },
     error::{ActorFatalError, flatten_transaction},
     message::{message_to_vo, move_inbox_if_user_exists, required_field},
     state::{AgentActorState, set_actor_state},
 };
 
-struct InferenceSnapshot {
+#[derive(Clone)]
+pub(super) struct InferenceSnapshot {
     agent: entity::agent::Model,
     messages: Vec<(
         entity::agent_message::Model,
@@ -40,7 +42,161 @@ struct InferenceSnapshot {
     )>,
 }
 
-async fn load_inference_snapshot(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetryKind {
+    Network,
+    Server,
+    MalformedOutput,
+}
+
+impl RetryKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Server => "server",
+            Self::MalformedOutput => "malformed_output",
+        }
+    }
+}
+
+#[derive(Error, Debug)]
+#[error("{message}")]
+pub(super) struct InferenceError {
+    message: String,
+    retry_kind: Option<RetryKind>,
+}
+
+impl InferenceError {
+    fn non_retryable(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry_kind: None,
+        }
+    }
+
+    fn malformed_output(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry_kind: Some(RetryKind::MalformedOutput),
+        }
+    }
+
+    pub(super) fn from_create_error(error: provider::CreateStreamRequestError) -> Self {
+        Self::from_create_error_with_context(error, "failed to create model request")
+    }
+
+    fn from_create_error_with_context(
+        error: provider::CreateStreamRequestError,
+        context: &str,
+    ) -> Self {
+        use provider::CreateStreamRequestError as Error;
+
+        let retry_kind = match &error {
+            Error::RequestTimeout | Error::ConnectionError { .. } => Some(RetryKind::Network),
+            Error::HttpStatusError { status_code, .. }
+                if matches!(*status_code, 408 | 429) || (500..=599).contains(status_code) =>
+            {
+                Some(RetryKind::Server)
+            }
+            Error::InvalidResponse { .. } => Some(RetryKind::MalformedOutput),
+            _ => None,
+        };
+        Self {
+            message: format!("{context}: {error}"),
+            retry_kind,
+        }
+    }
+
+    fn from_stream_error(error: provider::StreamRequestNextError) -> Self {
+        match error {
+            provider::StreamRequestNextError::CreateStreamRequestError(error) => {
+                Self::from_create_error_with_context(error, "model response stream failed")
+            }
+            error @ provider::StreamRequestNextError::InvalidToolCallIndex { .. } => {
+                Self::malformed_output(format!("model response stream failed: {error}"))
+            }
+        }
+    }
+
+    pub(super) fn retry_kind(&self) -> Option<RetryKind> {
+        self.retry_kind
+    }
+}
+
+pub(super) fn retryable_finish_reason_error(
+    finish_reason: &ModelResponseFinishReason,
+) -> Option<InferenceError> {
+    let retry_kind = match finish_reason {
+        ModelResponseFinishReason::NetworkError => RetryKind::Network,
+        ModelResponseFinishReason::InsufficientSystemResource => RetryKind::Server,
+        _ => return None,
+    };
+    Some(InferenceError {
+        message: format!(
+            "invalid model response: unsuccessful finish reason {}",
+            finish_reason.to_string()
+        ),
+        retry_kind: Some(retry_kind),
+    })
+}
+
+#[derive(Debug)]
+pub(super) struct InferenceFailure {
+    error: InferenceError,
+    actor_state: AgentActorState,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RetryPolicy {
+    pub network_error_retry: i64,
+    pub server_error_retry: i64,
+    pub malformed_output_retry: i64,
+}
+
+impl RetryPolicy {
+    fn from_agent(agent: &entity::agent::Model) -> Self {
+        Self {
+            network_error_retry: agent.network_error_retry,
+            server_error_retry: agent.server_error_retry,
+            malformed_output_retry: agent.malformed_output_retry,
+        }
+    }
+
+    fn limit(self, kind: RetryKind) -> i64 {
+        match kind {
+            RetryKind::Network => self.network_error_retry,
+            RetryKind::Server => self.server_error_retry,
+            RetryKind::MalformedOutput => self.malformed_output_retry,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct RetryTracker {
+    network: i64,
+    server: i64,
+    malformed_output: i64,
+}
+
+impl RetryTracker {
+    /// 返回本次重试的序号；各类别的额度独立计算。
+    pub(super) fn next_retry(&mut self, kind: RetryKind, policy: RetryPolicy) -> Option<i64> {
+        let retries = match kind {
+            RetryKind::Network => &mut self.network,
+            RetryKind::Server => &mut self.server,
+            RetryKind::MalformedOutput => &mut self.malformed_output,
+        };
+        let limit = policy.limit(kind);
+        if limit >= 0 && *retries >= limit {
+            return None;
+        }
+        // 无限重试的计数器最终也保持饱和，不会因溢出中断 Actor。
+        *retries = retries.saturating_add(1);
+        Some(*retries)
+    }
+}
+
+pub(super) async fn load_inference_snapshot(
     system: &System,
     agent_id: &str,
 ) -> Result<InferenceSnapshot, ActorFatalError> {
@@ -109,23 +265,120 @@ async fn run_inference(
     command_queue: &AgentCommandQueue,
 ) -> Result<Result<AgentActorState, String>, ActorFatalError> {
     let snapshot = load_inference_snapshot(system, agent_id).await?;
-    publish_agent_event(system, agent_id, AgentEvent::InferenceStarted).await?;
+    let request_system = system.clone();
+    run_inference_with_retry(system, agent_id, command_queue, snapshot, move |snapshot| {
+        let system = request_system.clone();
+        async move { create_stream_request(&system, snapshot).await }
+    })
+    .await
+}
 
-    let request = match create_stream_request(system, snapshot).await {
-        Ok(request) => request,
-        Err(error) => return finish_inference_with_error(system, agent_id, error).await,
-    };
-    drive_inference_request(system, agent_id, command_queue, request).await
+pub(super) async fn run_inference_with_retry<F, Fut>(
+    system: &System,
+    agent_id: &str,
+    command_queue: &AgentCommandQueue,
+    snapshot: InferenceSnapshot,
+    mut create_request: F,
+) -> Result<Result<AgentActorState, String>, ActorFatalError>
+where
+    F: FnMut(InferenceSnapshot) -> Fut + Send,
+    Fut: Future<Output = Result<provider::StreamRequest, InferenceError>> + Send,
+{
+    let policy = RetryPolicy::from_agent(&snapshot.agent);
+    let mut retries = RetryTracker::default();
+    let mut actor_state = AgentActorState::Running;
+
+    loop {
+        publish_agent_event(system, agent_id, AgentEvent::InferenceStarted).await?;
+        let attempt = match create_request(snapshot.clone()).await {
+            Ok(request) => {
+                drive_inference_request(system, agent_id, command_queue, actor_state, request)
+                    .await?
+            }
+            Err(error) => finish_inference_with_error(system, agent_id, error, actor_state).await?,
+        };
+        let failure = match attempt {
+            Ok(next_state) => return Ok(Ok(next_state)),
+            Err(failure) => failure,
+        };
+        let Some(kind) = failure.error.retry_kind() else {
+            return Ok(Err(failure.error.message));
+        };
+        let Some(retry) = retries.next_retry(kind, policy) else {
+            return Ok(Err(failure.error.message));
+        };
+
+        actor_state = apply_command_after_failed_attempt(
+            system,
+            agent_id,
+            command_queue,
+            failure.actor_state,
+        )
+        .await?;
+        if matches!(
+            actor_state,
+            AgentActorState::Paused | AgentActorState::Stopped
+        ) {
+            return Ok(Ok(actor_state));
+        }
+
+        tracing::warn!(
+            agent_id,
+            error = %failure.error,
+            error_kind = kind.as_str(),
+            retry,
+            retry_limit = policy.limit(kind),
+            "model inference attempt failed; retrying"
+        );
+        // 立即失败且配置为无限重试时，也让其它任务有机会提交命令。
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn apply_command_after_failed_attempt(
+    system: &System,
+    agent_id: &str,
+    command_queue: &AgentCommandQueue,
+    actor_state: AgentActorState,
+) -> Result<AgentActorState, ActorFatalError> {
+    match actor_state {
+        AgentActorState::Running => apply_running_command(system, agent_id, command_queue).await,
+        AgentActorState::Pausing => {
+            let next_state = match take_latest_command(command_queue).await {
+                Some(command) => {
+                    match apply_operation_command(system, agent_id, actor_state, command).await? {
+                        OperationCommandAction::Continue(next_state) => next_state,
+                        OperationCommandAction::Stop => {
+                            set_actor_state(system, agent_id, AgentActorState::Stopping).await?;
+                            set_actor_state(system, agent_id, AgentActorState::Stopped).await?;
+                            return Ok(AgentActorState::Stopped);
+                        }
+                    }
+                }
+                None => AgentActorState::Pausing,
+            };
+            if next_state == AgentActorState::Pausing {
+                // 当前尝试已经结束；没有 Resume/Stop 时完成此前请求的 Pause，不再重试。
+                set_actor_state(system, agent_id, AgentActorState::Paused).await?;
+                Ok(AgentActorState::Paused)
+            } else {
+                Ok(next_state)
+            }
+        }
+        _ => Err(ActorFatalError::InvariantViolated(format!(
+            "invalid actor state after an inference attempt: {actor_state:?}"
+        ))),
+    }
 }
 
 pub(super) async fn drive_inference_request(
     system: &System,
     agent_id: &str,
     command_queue: &AgentCommandQueue,
+    mut actor_state: AgentActorState,
     request: provider::StreamRequest,
-) -> Result<Result<AgentActorState, String>, ActorFatalError> {
+) -> Result<Result<AgentActorState, InferenceFailure>, ActorFatalError> {
     let mut request = request;
-    let mut actor_state = AgentActorState::Running;
     loop {
         tokio::select! {
             command = receive_latest_command(command_queue) => {
@@ -151,7 +404,8 @@ pub(super) async fn drive_inference_request(
                         return finish_inference_with_error(
                             system,
                             agent_id,
-                            format!("model response stream failed: {error}"),
+                            InferenceError::from_stream_error(error),
+                            actor_state,
                         )
                         .await;
                     }
@@ -167,14 +421,26 @@ pub(super) async fn drive_inference_request(
             return finish_inference_with_error(
                 system,
                 agent_id,
-                format!("incomplete model response: {error}"),
+                InferenceError::malformed_output(format!("incomplete model response: {error}")),
+                actor_state,
             )
             .await;
         }
     };
+    if let Some(error) = retryable_finish_reason_error(&response.finish_reason) {
+        return finish_inference_with_error(system, agent_id, error, actor_state).await;
+    }
     let output = match validate_model_response(response) {
         Ok(output) => output,
-        Err(error) => return finish_inference_with_error(system, agent_id, error).await,
+        Err(error) => {
+            return finish_inference_with_error(
+                system,
+                agent_id,
+                InferenceError::malformed_output(error),
+                actor_state,
+            )
+            .await;
+        }
     };
     persist_model_output(system, agent_id, output).await?;
     publish_agent_event(
@@ -194,44 +460,50 @@ pub(super) async fn drive_inference_request(
 async fn finish_inference_with_error(
     system: &System,
     agent_id: &str,
-    error: String,
-) -> Result<Result<AgentActorState, String>, ActorFatalError> {
+    error: InferenceError,
+    actor_state: AgentActorState,
+) -> Result<Result<AgentActorState, InferenceFailure>, ActorFatalError> {
     publish_agent_event(
         system,
         agent_id,
         AgentEvent::InferenceFinished { is_error: true },
     )
     .await?;
-    Ok(Err(error))
+    Ok(Err(InferenceFailure { error, actor_state }))
 }
 
 async fn create_stream_request(
     system: &System,
     snapshot: InferenceSnapshot,
-) -> Result<provider::StreamRequest, String> {
+) -> Result<provider::StreamRequest, InferenceError> {
     let InferenceSnapshot { agent, messages } = snapshot;
-    let format = Format::from_string(&agent.format)
-        .ok_or_else(|| format!("invalid provider format: {}", agent.format))?;
-    let preset = Preset::from_string(&agent.preset)
-        .ok_or_else(|| format!("invalid provider preset: {}", agent.preset))?;
+    let format = Format::from_string(&agent.format).ok_or_else(|| {
+        InferenceError::non_retryable(format!("invalid provider format: {}", agent.format))
+    })?;
+    let preset = Preset::from_string(&agent.preset).ok_or_else(|| {
+        InferenceError::non_retryable(format!("invalid provider preset: {}", agent.preset))
+    })?;
     let network_parameter: NetworkParameter =
         serde_json::from_value(agent.network_parameter.clone()).map_err(|error| {
-            format!(
+            InferenceError::non_retryable(format!(
                 "invalid network parameter {}: {error}",
                 agent.network_parameter
-            )
+            ))
         })?;
     system
         .provider_store()
         .validate_quad(&agent.provider_id, &agent.model_id, format, preset)
-        .map_err(|error| format!("invalid agent provider configuration: {error}"))?;
+        .map_err(|error| {
+            InferenceError::non_retryable(format!("invalid agent provider configuration: {error}"))
+        })?;
     let messages = messages
         .into_iter()
         .map(|(message, media)| abstract_message_from_persistence(message, media))
-        .collect::<Result<Vec<_>, _>>()?;
-    let key = secret_store::get(&agent.key_ref)
-        .await
-        .map_err(|error| format!("failed to get provider API key: {error}"))?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(InferenceError::non_retryable)?;
+    let key = secret_store::get(&agent.key_ref).await.map_err(|error| {
+        InferenceError::non_retryable(format!("failed to get provider API key: {error}"))
+    })?;
 
     provider::create_stream_request(
         RequestParameterBundle {
@@ -247,7 +519,7 @@ async fn create_stream_request(
         system.provider_store(),
     )
     .await
-    .map_err(|error| format!("failed to create model request: {error}"))
+    .map_err(InferenceError::from_create_error)
 }
 
 fn abstract_message_from_persistence(

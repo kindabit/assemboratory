@@ -13,6 +13,15 @@ pub mod agent {
         pub format: String,
         pub preset: String,
         pub network_parameter: Json,
+        /// 网络异常时的重试次数， 0 表示不重试，负数表示无限重试
+        #[sea_orm(default_value = 0)]
+        pub network_error_retry: i64,
+        /// 服务端错误时的重试次数， 0 表示不重试，负数表示无限重试
+        #[sea_orm(default_value = 0)]
+        pub server_error_retry: i64,
+        /// 模型输出异常时的重试次数， 0 表示不重试，负数表示无限重试
+        #[sea_orm(default_value = 0)]
+        pub malformed_output_retry: i64,
         /// 系统凭据名称，即真实 API Key 的 SHA-256 摘要。
         ///
         /// 同一 Key 的多个 Agent 共享一条系统凭据。
@@ -52,6 +61,15 @@ pub mod agent_preset {
         pub format: String,
         pub preset: String,
         pub network_parameter: Json,
+        /// 网络异常时的重试次数， 0 表示不重试，负数表示无限重试
+        #[sea_orm(default_value = 0)]
+        pub network_error_retry: i64,
+        /// 服务端错误时的重试次数， 0 表示不重试，负数表示无限重试
+        #[sea_orm(default_value = 0)]
+        pub server_error_retry: i64,
+        /// 模型输出异常时的重试次数， 0 表示不重试，负数表示无限重试
+        #[sea_orm(default_value = 0)]
+        pub malformed_output_retry: i64,
         /// 与 Agent 共用系统凭据；数据库中不保存真实 API Key。
         #[sea_orm(indexed)]
         pub key_ref: String,

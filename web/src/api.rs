@@ -210,6 +210,9 @@ pub async fn upsert_preset(
     preset: crate::models::Preset,
     key: Option<&str>,
     network_parameter: &NetworkParameter,
+    network_error_retry: i64,
+    server_error_retry: i64,
+    malformed_output_retry: i64,
 ) -> Result<AgentPreset, ApiError> {
     post_mutation(
         "/agent-preset/upsert-agent-preset",
@@ -222,6 +225,9 @@ pub async fn upsert_preset(
             "preset": preset,
             "key": key,
             "network_parameter": network_parameter,
+            "network_error_retry": network_error_retry,
+            "server_error_retry": server_error_retry,
+            "malformed_output_retry": malformed_output_retry,
         }),
     )
     .await
@@ -244,6 +250,9 @@ pub async fn config_agent(
     preset: crate::models::Preset,
     key: Option<&str>,
     network_parameter: &NetworkParameter,
+    network_error_retry: i64,
+    server_error_retry: i64,
+    malformed_output_retry: i64,
 ) -> Result<Agent, ApiError> {
     post_mutation(
         "/agent/config-agent",
@@ -256,6 +265,9 @@ pub async fn config_agent(
                 "preset": preset,
                 "key": key,
                 "network_parameter": network_parameter,
+                "network_error_retry": network_error_retry,
+                "server_error_retry": server_error_retry,
+                "malformed_output_retry": malformed_output_retry,
             }
         }),
     )

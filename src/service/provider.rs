@@ -162,6 +162,29 @@ pub(crate) fn stream_request_for_test(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn fallible_stream_request_for_test(
+    receiver: tokio::sync::mpsc::Receiver<Result<ModelResponseDelta, CreateStreamRequestError>>,
+) -> StreamRequest {
+    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|result| (result, receiver))
+    });
+    StreamRequest {
+        stream: Box::pin(stream),
+        snapshot: ModelResponseSnapshot::default(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn stream_request_with_results_for_test(
+    results: Vec<Result<ModelResponseDelta, CreateStreamRequestError>>,
+) -> StreamRequest {
+    StreamRequest {
+        stream: Box::pin(futures_util::stream::iter(results)),
+        snapshot: ModelResponseSnapshot::default(),
+    }
+}
+
 pub async fn create_stream_request(
     parameter: RequestParameterBundle,
     tool_store: &ToolStore,

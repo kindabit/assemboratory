@@ -40,6 +40,12 @@ pub struct ConfigAgentParameter {
     /// 为 None 表示不更新 key
     pub key: Option<String>,
     pub network_parameter: NetworkParameter,
+    /// 网络异常时的重试次数，0 表示不重试，负数表示无限重试。
+    pub network_error_retry: i64,
+    /// 服务端错误时的重试次数，0 表示不重试，负数表示无限重试。
+    pub server_error_retry: i64,
+    /// 模型输出异常时的重试次数，0 表示不重试，负数表示无限重试。
+    pub malformed_output_retry: i64,
 }
 
 impl System {
@@ -92,6 +98,9 @@ impl System {
                     format: Set(preset.format),
                     preset: Set(preset.preset),
                     network_parameter: Set(preset.network_parameter),
+                    network_error_retry: Set(preset.network_error_retry),
+                    server_error_retry: Set(preset.server_error_retry),
+                    malformed_output_retry: Set(preset.malformed_output_retry),
                     key_ref: Set(preset.key_ref),
                     actor_running: Set(false),
                     archived: Set(false),
@@ -466,6 +475,9 @@ impl System {
             preset,
             key,
             network_parameter,
+            network_error_retry,
+            server_error_retry,
+            malformed_output_retry,
         } = parameter;
         let agent_id = agent_id.to_owned();
         let key_ref = key.as_ref().map(|key| {
@@ -510,6 +522,9 @@ impl System {
                     format: Set(format.to_string()),
                     preset: Set(preset.to_string()),
                     network_parameter: Set(network_parameter),
+                    network_error_retry: Set(network_error_retry),
+                    server_error_retry: Set(server_error_retry),
+                    malformed_output_retry: Set(malformed_output_retry),
                     key_ref: match &key_ref {
                         Some(key_ref) => Set(key_ref.clone()),
                         None => NotSet,
@@ -688,6 +703,9 @@ mod tests {
                 streaming_sse_timeout: 4000,
                 non_streaming_response_timeout: 5000,
             },
+            network_error_retry: 1,
+            server_error_retry: 2,
+            malformed_output_retry: 3,
         }
     }
 
@@ -715,6 +733,9 @@ mod tests {
                         "streaming_sse_timeout": 1000,
                         "non_streaming_response_timeout": 1000
                     })),
+                    network_error_retry: Set(0),
+                    server_error_retry: Set(0),
+                    malformed_output_retry: Set(0),
                     key_ref: Set("shared key".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),
@@ -748,6 +769,9 @@ mod tests {
                         "streaming_sse_timeout": 1000,
                         "non_streaming_response_timeout": 1000
                     })),
+                    network_error_retry: Set(1),
+                    server_error_retry: Set(2),
+                    malformed_output_retry: Set(3),
                     key_ref: Set("shared key".to_owned()),
                 }
                 .insert(transaction)
@@ -789,6 +813,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(created.name, "agent");
+        assert_eq!(created.network_error_retry, 1);
+        assert_eq!(created.server_error_retry, 2);
+        assert_eq!(created.malformed_output_retry, 3);
         assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
     }
 
@@ -846,6 +873,9 @@ mod tests {
         assert_eq!(configured.model_id, "deepseek/deepseek-v4.1-flash");
         assert_eq!(configured.preset.to_string(), Preset::High.to_string());
         assert_eq!(configured.network_parameter.connection_timeout, 2000);
+        assert_eq!(configured.network_error_retry, 1);
+        assert_eq!(configured.server_error_retry, 2);
+        assert_eq!(configured.malformed_output_retry, 3);
         assert_eq!(
             configured.network_parameter.non_streaming_response_timeout,
             5000

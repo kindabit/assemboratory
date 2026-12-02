@@ -39,11 +39,14 @@ pub(super) async fn parse_response_stream(
     let first_token_timeout =
         Duration::from_millis(network_parameter.streaming_first_token_timeout);
     if !status.is_success() {
+        if matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) {
+            return Err(http_status_error(status, &[]));
+        }
         let body = read_response_body(reqwest_response, Some(first_token_timeout)).await?;
-        return Err(CreateStreamRequestError::HttpStatusError {
-            status_code: status.as_u16(),
-            body: String::from_utf8_lossy(&body).into_owned(),
-        });
+        return Err(http_status_error(status, &body));
     }
 
     let state = ResponseStreamState {
@@ -113,6 +116,21 @@ pub(super) async fn parse_response_stream(
         .try_flatten();
 
     Ok(Box::pin(response_stream))
+}
+
+fn http_status_error(status: reqwest::StatusCode, body: &[u8]) -> CreateStreamRequestError {
+    // 认证失败不会因重试而恢复，必须与可重试的服务端繁忙或 5xx 区分开。
+    if matches!(
+        status,
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    ) {
+        CreateStreamRequestError::InvalidApiKey
+    } else {
+        CreateStreamRequestError::HttpStatusError {
+            status_code: status.as_u16(),
+            body: String::from_utf8_lossy(body).into_owned(),
+        }
+    }
 }
 
 /// 将一批 SSE 事件解析并追加到统一增量列表
@@ -239,4 +257,28 @@ struct RawStreamToolCall {
 struct RawStreamFunctionCall {
     name: Option<String>,
     arguments: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_credentials_are_distinct_from_retryable_server_errors() {
+        for status in [
+            reqwest::StatusCode::UNAUTHORIZED,
+            reqwest::StatusCode::FORBIDDEN,
+        ] {
+            assert!(matches!(
+                http_status_error(status, b"invalid key"),
+                CreateStreamRequestError::InvalidApiKey
+            ));
+        }
+
+        assert!(matches!(
+            http_status_error(reqwest::StatusCode::SERVICE_UNAVAILABLE, b"try later"),
+            CreateStreamRequestError::HttpStatusError { status_code: 503, body }
+                if body == "try later"
+        ));
+    }
 }

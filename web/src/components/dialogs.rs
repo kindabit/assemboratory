@@ -174,6 +174,36 @@ impl NetworkSignals {
     }
 }
 
+#[derive(Clone, Copy)]
+struct RetrySignals {
+    network: RwSignal<String>,
+    server: RwSignal<String>,
+    malformed_output: RwSignal<String>,
+}
+
+impl RetrySignals {
+    fn new(network: i64, server: i64, malformed_output: i64) -> Self {
+        Self {
+            network: RwSignal::new(network.to_string()),
+            server: RwSignal::new(server.to_string()),
+            malformed_output: RwSignal::new(malformed_output.to_string()),
+        }
+    }
+
+    fn parse(self) -> Result<(i64, i64, i64), &'static str> {
+        let parse = |value: String| {
+            value
+                .parse::<i64>()
+                .map_err(|_| "重试次数必须是整数；0 表示不重试，负数表示无限重试")
+        };
+        Ok((
+            parse(self.network.get_untracked())?,
+            parse(self.server.get_untracked())?,
+            parse(self.malformed_output.get_untracked())?,
+        ))
+    }
+}
+
 #[component]
 fn ProviderModelFields(
     provider_id: RwSignal<String>,
@@ -181,6 +211,7 @@ fn ProviderModelFields(
     format: RwSignal<Format>,
     preset: RwSignal<Preset>,
     network: NetworkSignals,
+    retry: RetrySignals,
 ) -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
 
@@ -249,12 +280,25 @@ fn ProviderModelFields(
             <NumberField label="SSE 间隔" value=network.sse />
             <NumberField label="非流式总时限" value=network.non_streaming />
         </div></fieldset>
+        <fieldset class="network-fields"><legend>"失败重试次数（0 不重试，负数无限重试）"</legend><div class="form-grid">
+            <RetryNumberField label="网络错误" value=retry.network />
+            <RetryNumberField label="服务端错误（API Key 错误除外）" value=retry.server />
+            <RetryNumberField label="模型输出异常" value=retry.malformed_output />
+        </div></fieldset>
     }
 }
 
 #[component]
 fn NumberField(label: &'static str, value: RwSignal<String>) -> impl IntoView {
     view! { <label class="field"><span>{label}</span><input type="number" min="1" step="1" prop:value=move || value.get() on:input=move |event| {
+        let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
+        value.set(target.value());
+    } /></label> }
+}
+
+#[component]
+fn RetryNumberField(label: &'static str, value: RwSignal<String>) -> impl IntoView {
+    view! { <label class="field"><span>{label}</span><input type="number" step="1" prop:value=move || value.get() on:input=move |event| {
         let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
         value.set(target.value());
     } /></label> }
@@ -308,6 +352,9 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
         format: Format::OpenAIChatCompletions,
         preset: Preset::Medium,
         network_parameter: NetworkParameter::default(),
+        network_error_retry: 0,
+        server_error_retry: 0,
+        malformed_output_retry: 0,
     });
     let name = RwSignal::new(defaults.name);
     let description = RwSignal::new(defaults.description);
@@ -317,6 +364,11 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
     let preset = RwSignal::new(defaults.preset);
     let key = RwSignal::new(String::new());
     let network = NetworkSignals::new(&defaults.network_parameter);
+    let retry = RetrySignals::new(
+        defaults.network_error_retry,
+        defaults.server_error_retry,
+        defaults.malformed_output_retry,
+    );
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let is_edit = existing.is_some();
@@ -326,6 +378,14 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
         event.prevent_default();
         let network_parameter = match network.parse() {
             Ok(parameter) => parameter,
+            Err(message) => {
+                error.set(Some(message.to_owned()));
+                return;
+            }
+        };
+        let (network_error_retry, server_error_retry, malformed_output_retry) = match retry.parse()
+        {
+            Ok(retry) => retry,
             Err(message) => {
                 error.set(Some(message.to_owned()));
                 return;
@@ -352,6 +412,9 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
                 preset.get_untracked(),
                 (!key_value.is_empty()).then_some(key_value.as_str()),
                 &network_parameter,
+                network_error_retry,
+                server_error_retry,
+                malformed_output_retry,
             )
             .await
             {
@@ -377,7 +440,7 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
                     <label class="field"><span>"预设名称"</span><input autofocus disabled=is_edit prop:value=move || name.get() on:input=move |event| name.set(event_target_value(&event)) /></label>
                     <label class="field full"><span>"描述"</span><input prop:value=move || description.get() placeholder="可选" on:input=move |event| description.set(event_target_value(&event)) /></label>
                 </div>
-                <ProviderModelFields provider_id model_id format preset network />
+                <ProviderModelFields provider_id model_id format preset network retry />
                 <label class="field full key-field"><span>{if is_edit { "更新 API Key（留空则保留）" } else { "API Key" }}</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
                 <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(Some(Modal::Presets))>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存预设" }}</button></div>
@@ -445,6 +508,11 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
     let preset = RwSignal::new(agent.preset);
     let key = RwSignal::new(String::new());
     let network = NetworkSignals::new(&agent.network_parameter);
+    let retry = RetrySignals::new(
+        agent.network_error_retry,
+        agent.server_error_retry,
+        agent.malformed_output_retry,
+    );
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let agent_name = agent.name.clone();
@@ -453,6 +521,14 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
         event.prevent_default();
         let network_parameter = match network.parse() {
             Ok(parameter) => parameter,
+            Err(message) => {
+                error.set(Some(message.to_owned()));
+                return;
+            }
+        };
+        let (network_error_retry, server_error_retry, malformed_output_retry) = match retry.parse()
+        {
+            Ok(retry) => retry,
             Err(message) => {
                 error.set(Some(message.to_owned()));
                 return;
@@ -470,6 +546,9 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
                 preset.get_untracked(),
                 (!key_value.is_empty()).then_some(key_value.as_str()),
                 &network_parameter,
+                network_error_retry,
+                server_error_retry,
+                malformed_output_retry,
             )
             .await
             {
@@ -487,7 +566,7 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
         <Dialog title="配置 Agent" subtitle="仅允许配置离线且未归档的 Agent" on_close=close>
             <form on:submit=save>
                 <div class="config-agent-name">"正在配置 "<strong>{agent_name}</strong></div>
-                <ProviderModelFields provider_id model_id format preset network />
+                <ProviderModelFields provider_id model_id format preset network retry />
                 <label class="field full key-field"><span>"更新 API Key（留空则保留）"</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
                 <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存配置" }}</button></div>

@@ -124,6 +124,9 @@ pub struct Agent {
     pub format: Format,
     pub preset: Preset,
     pub network_parameter: NetworkParameter,
+    pub network_error_retry: i64,
+    pub server_error_retry: i64,
+    pub malformed_output_retry: i64,
     pub actor_running: bool,
     pub archived: bool,
     pub actor_state: ActorState,
@@ -140,6 +143,9 @@ pub struct AgentPreset {
     pub format: Format,
     pub preset: Preset,
     pub network_parameter: NetworkParameter,
+    pub network_error_retry: i64,
+    pub server_error_retry: i64,
+    pub malformed_output_retry: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

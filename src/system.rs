@@ -458,6 +458,9 @@ mod tests {
                         "streaming_sse_timeout": 1000,
                         "non_streaming_response_timeout": 1000
                     })),
+                    network_error_retry: Set(0),
+                    server_error_retry: Set(0),
+                    malformed_output_retry: Set(0),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),

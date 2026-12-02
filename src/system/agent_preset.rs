@@ -31,6 +31,12 @@ pub struct UpsertAgentPresetParameter {
     /// 创建时必须是 Some；更新时 None 表示保留现有 Key。
     pub key: Option<String>,
     pub network_parameter: NetworkParameter,
+    /// 网络异常时的重试次数，0 表示不重试，负数表示无限重试。
+    pub network_error_retry: i64,
+    /// 服务端错误时的重试次数，0 表示不重试，负数表示无限重试。
+    pub server_error_retry: i64,
+    /// 模型输出异常时的重试次数，0 表示不重试，负数表示无限重试。
+    pub malformed_output_retry: i64,
 }
 
 impl System {
@@ -78,6 +84,9 @@ impl System {
             preset,
             key,
             network_parameter,
+            network_error_retry,
+            server_error_retry,
+            malformed_output_retry,
         } = parameter;
         let name = name.trim().to_owned();
         let name_for_query = name.clone();
@@ -96,6 +105,9 @@ impl System {
             preset: Set(preset.to_string()),
             network_parameter: Set(serde_json::to_value(network_parameter)
                 .map_err(UpsertAgentPresetError::InvalidNetworkParameter)?),
+            network_error_retry: Set(network_error_retry),
+            server_error_retry: Set(server_error_retry),
+            malformed_output_retry: Set(malformed_output_retry),
             key_ref: match &key_ref {
                 Some(key_ref) => Set(key_ref.clone()),
                 None => NotSet,
@@ -327,6 +339,9 @@ mod tests {
                 streaming_sse_timeout: 3000,
                 non_streaming_response_timeout: 4000,
             },
+            network_error_retry: 3,
+            server_error_retry: 2,
+            malformed_output_retry: 1,
         }
     }
 
@@ -347,6 +362,9 @@ mod tests {
                         "streaming_sse_timeout": 1000,
                         "non_streaming_response_timeout": 1000
                     })),
+                    network_error_retry: Set(0),
+                    server_error_retry: Set(0),
+                    malformed_output_retry: Set(0),
                     key_ref: Set(key_ref.to_owned()),
                 }
                 .insert(transaction)
@@ -368,6 +386,9 @@ mod tests {
             .unwrap();
         assert_eq!(updated.name, "preset");
         assert_eq!(updated.description, "updated");
+        assert_eq!(updated.network_error_retry, 3);
+        assert_eq!(updated.server_error_retry, 2);
+        assert_eq!(updated.malformed_output_retry, 1);
         let stored = system
             .persistence()
             .transaction(async |transaction| {

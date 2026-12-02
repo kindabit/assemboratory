@@ -173,6 +173,9 @@ async fn insert_presets(system: &System) {
                     format: Set(Format::OpenAIChatCompletions.to_string()),
                     preset: Set(Preset::Off.to_string()),
                     network_parameter: Set(network_parameter()),
+                    network_error_retry: Set(0),
+                    server_error_retry: Set(0),
+                    malformed_output_retry: Set(0),
                     key_ref: Set("shared test key".to_owned()),
                 }
                 .insert(transaction)
@@ -293,6 +296,9 @@ async fn every_system_interface_is_available_over_http() {
         "preset": "High",
         "key": null,
         "network_parameter": network_parameter(),
+        "network_error_retry": 1,
+        "server_error_retry": 2,
+        "malformed_output_retry": 3,
     });
     let (status, body) = json_body(
         post(
@@ -320,6 +326,9 @@ async fn every_system_interface_is_available_over_http() {
     .await;
     assert_eq!(status, StatusCode::OK, "unexpected response: {preset}");
     assert_eq!(preset["description"], "updated through HTTP");
+    assert_eq!(preset["network_error_retry"], 1);
+    assert_eq!(preset["server_error_retry"], 2);
+    assert_eq!(preset["malformed_output_retry"], 3);
     assert!(preset.get("key").is_none());
 
     let mut duplicate_upsert = upsert;
@@ -376,11 +385,17 @@ async fn every_system_interface_is_available_over_http() {
                 "preset": "Low",
                 "key": null,
                 "network_parameter": network_parameter(),
+                "network_error_retry": 1,
+                "server_error_retry": 2,
+                "malformed_output_retry": 3,
             },
         }),
     )
     .await;
     assert_eq!(configured["preset"], "Low");
+    assert_eq!(configured["network_error_retry"], 1);
+    assert_eq!(configured["server_error_retry"], 2);
+    assert_eq!(configured["malformed_output_retry"], 3);
 
     let empty_snapshot = successful_json(
         &app,

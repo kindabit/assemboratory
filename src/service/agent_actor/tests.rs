@@ -75,6 +75,9 @@ async fn system_with_agent(agent_id: &str) -> System {
                     "streaming_sse_timeout": 1000,
                     "non_streaming_response_timeout": 1000
                 })),
+                network_error_retry: Set(0),
+                server_error_retry: Set(0),
+                malformed_output_retry: Set(0),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),
@@ -168,6 +171,40 @@ fn successful_output_deltas(text: &str) -> Vec<ModelResponseDelta> {
         }),
         ModelResponseDelta::Finish(ModelResponseFinishReason::Stop),
     ]
+}
+
+fn successful_stream_request(text: &str) -> provider::StreamRequest {
+    let (sender, receiver) = tokio::sync::mpsc::channel(4);
+    for delta in successful_output_deltas(text) {
+        sender.try_send(delta).unwrap();
+    }
+    drop(sender);
+    provider::stream_request_for_test(receiver)
+}
+
+async fn set_retry_policy(
+    system: &System,
+    agent_id: &str,
+    network_error_retry: i64,
+    server_error_retry: i64,
+    malformed_output_retry: i64,
+) {
+    let agent_id = agent_id.to_owned();
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent::ActiveModel {
+                id: Set(agent_id),
+                network_error_retry: Set(network_error_retry),
+                server_error_retry: Set(server_error_retry),
+                malformed_output_retry: Set(malformed_output_retry),
+                ..Default::default()
+            }
+            .update(transaction)
+            .await
+        })
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -601,6 +638,311 @@ async fn message_agent_spawns_actor_and_releases_it_after_request_failure() {
 }
 
 #[test]
+fn classifies_provider_errors_for_retry() {
+    use provider::CreateStreamRequestError as Error;
+
+    let cases = vec![
+        (Error::RequestTimeout, Some(RetryKind::Network)),
+        (
+            Error::ConnectionError {
+                url: "https://example.com".to_owned(),
+            },
+            Some(RetryKind::Network),
+        ),
+        (
+            Error::HttpStatusError {
+                status_code: 429,
+                body: "busy".to_owned(),
+            },
+            Some(RetryKind::Server),
+        ),
+        (
+            Error::HttpStatusError {
+                status_code: 503,
+                body: "unavailable".to_owned(),
+            },
+            Some(RetryKind::Server),
+        ),
+        (
+            Error::InvalidResponse {
+                message: "bad chunk".to_owned(),
+            },
+            Some(RetryKind::MalformedOutput),
+        ),
+        (Error::InvalidApiKey, None),
+        (
+            Error::HttpStatusError {
+                status_code: 400,
+                body: "bad request".to_owned(),
+            },
+            None,
+        ),
+    ];
+
+    for (error, expected) in cases {
+        assert_eq!(
+            InferenceError::from_create_error(error).retry_kind(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn classifies_network_and_resource_finish_reasons_by_their_actual_category() {
+    assert_eq!(
+        retryable_finish_reason_error(&ModelResponseFinishReason::NetworkError)
+            .unwrap()
+            .retry_kind(),
+        Some(RetryKind::Network)
+    );
+    assert_eq!(
+        retryable_finish_reason_error(&ModelResponseFinishReason::InsufficientSystemResource)
+            .unwrap()
+            .retry_kind(),
+        Some(RetryKind::Server)
+    );
+    assert!(retryable_finish_reason_error(&ModelResponseFinishReason::Stop).is_none());
+    assert!(retryable_finish_reason_error(&ModelResponseFinishReason::Length).is_none());
+}
+
+#[test]
+fn retry_tracker_applies_finite_zero_and_infinite_limits_per_category() {
+    let policy = RetryPolicy {
+        network_error_retry: 2,
+        server_error_retry: -1,
+        malformed_output_retry: 0,
+    };
+    let mut tracker = RetryTracker::default();
+
+    assert_eq!(tracker.next_retry(RetryKind::Network, policy), Some(1));
+    assert_eq!(tracker.next_retry(RetryKind::Network, policy), Some(2));
+    assert_eq!(tracker.next_retry(RetryKind::Network, policy), None);
+    assert_eq!(tracker.next_retry(RetryKind::MalformedOutput, policy), None);
+    for expected in 1..=100 {
+        assert_eq!(
+            tracker.next_retry(RetryKind::Server, policy),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
+async fn retries_each_error_category_and_persists_only_the_successful_attempt() {
+    let system = system_with_agent("retry-success").await;
+    set_retry_policy(&system, "retry-success", 1, 1, 1).await;
+    let command_queue = actor_command_queue(&system, "retry-success").await.unwrap();
+    let snapshot = load_inference_snapshot(&system, "retry-success")
+        .await
+        .unwrap();
+    let mut events = system
+        .agent_event_hub()
+        .subscribe("retry-success")
+        .await
+        .unwrap();
+    let mut attempts = 0;
+
+    let state =
+        run_inference_with_retry(&system, "retry-success", &command_queue, snapshot, |_| {
+            attempts += 1;
+            let result = match attempts {
+                1 => Err(InferenceError::from_create_error(
+                    provider::CreateStreamRequestError::RequestTimeout,
+                )),
+                2 => Err(InferenceError::from_create_error(
+                    provider::CreateStreamRequestError::HttpStatusError {
+                        status_code: 503,
+                        body: "unavailable".to_owned(),
+                    },
+                )),
+                3 => Ok(provider::stream_request_with_results_for_test(vec![
+                    Ok(ModelResponseDelta::Output(AbstractOutputMessage {
+                        text: "must not be persisted".to_owned(),
+                    })),
+                    Ok(ModelResponseDelta::Usage(ModelResponseUsage {
+                        prompt_tokens: 1,
+                        completion_tokens: 1,
+                        cache_hit_tokens: None,
+                        cache_miss_tokens: None,
+                    })),
+                    Ok(ModelResponseDelta::Finish(
+                        ModelResponseFinishReason::Length,
+                    )),
+                ])),
+                4 => Ok(successful_stream_request("after retries")),
+                _ => unreachable!("unexpected attempt"),
+            };
+            async move { result }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(state, AgentActorState::Running);
+    assert_eq!(attempts, 4);
+    let messages = stored_messages(&system, "retry-success").await;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text.as_deref(), Some("after retries"));
+
+    let mut started = 0;
+    let mut finished = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AgentEvent::InferenceStarted => started += 1,
+            AgentEvent::InferenceFinished { is_error } => finished.push(is_error),
+            _ => {}
+        }
+    }
+    assert_eq!(started, 4);
+    assert_eq!(finished, [true, true, true, false]);
+}
+
+#[tokio::test]
+async fn retry_limit_counts_retries_after_the_initial_attempt() {
+    let system = system_with_agent("retry-limit").await;
+    set_retry_policy(&system, "retry-limit", 2, 0, 0).await;
+    let command_queue = actor_command_queue(&system, "retry-limit").await.unwrap();
+    let snapshot = load_inference_snapshot(&system, "retry-limit")
+        .await
+        .unwrap();
+    let mut attempts = 0;
+
+    let error = run_inference_with_retry(&system, "retry-limit", &command_queue, snapshot, |_| {
+        attempts += 1;
+        async move {
+            Err(InferenceError::from_create_error(
+                provider::CreateStreamRequestError::RequestTimeout,
+            ))
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+
+    assert!(error.contains("request timeout"));
+    assert_eq!(attempts, 3);
+    assert!(stored_messages(&system, "retry-limit").await.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_api_key_is_not_retried() {
+    let system = system_with_agent("retry-key").await;
+    set_retry_policy(&system, "retry-key", -1, -1, -1).await;
+    let command_queue = actor_command_queue(&system, "retry-key").await.unwrap();
+    let snapshot = load_inference_snapshot(&system, "retry-key").await.unwrap();
+    let mut attempts = 0;
+
+    let error = run_inference_with_retry(&system, "retry-key", &command_queue, snapshot, |_| {
+        attempts += 1;
+        async move {
+            Err(InferenceError::from_create_error(
+                provider::CreateStreamRequestError::InvalidApiKey,
+            ))
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+
+    assert!(error.contains("invalid api key"));
+    assert_eq!(attempts, 1);
+}
+
+#[tokio::test]
+async fn pause_command_is_applied_between_retry_attempts() {
+    let system = system_with_agent("retry-pause").await;
+    set_retry_policy(&system, "retry-pause", -1, 0, 0).await;
+    let command_queue = actor_command_queue(&system, "retry-pause").await.unwrap();
+    let snapshot = load_inference_snapshot(&system, "retry-pause")
+        .await
+        .unwrap();
+    push_command(&system, "retry-pause", AgentCommand::Pause).await;
+    let mut attempts = 0;
+
+    let state = run_inference_with_retry(&system, "retry-pause", &command_queue, snapshot, |_| {
+        attempts += 1;
+        async move {
+            Err(InferenceError::from_create_error(
+                provider::CreateStreamRequestError::ConnectionError {
+                    url: "https://example.com".to_owned(),
+                },
+            ))
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(state, AgentActorState::Paused);
+    assert_eq!(attempts, 1);
+    assert_eq!(
+        stored_agent(&system, "retry-pause").await.actor_state,
+        AgentActorState::Paused.to_string()
+    );
+}
+
+#[tokio::test]
+async fn pausing_attempt_failure_finishes_pause_instead_of_retrying() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let system = system_with_agent("retry-pausing").await;
+    set_retry_policy(&system, "retry-pausing", 1, 0, 0).await;
+    let command_queue = actor_command_queue(&system, "retry-pausing").await.unwrap();
+    let snapshot = load_inference_snapshot(&system, "retry-pausing")
+        .await
+        .unwrap();
+    let (sender, receiver) = tokio::sync::mpsc::channel(1);
+    let request = provider::fallible_stream_request_for_test(receiver);
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let task_attempts = attempts.clone();
+    let task_system = system.clone();
+    let task_queue = command_queue.clone();
+    let task = tokio::spawn(async move {
+        let mut request = Some(request);
+        run_inference_with_retry(
+            &task_system,
+            "retry-pausing",
+            &task_queue,
+            snapshot,
+            move |_| {
+                task_attempts.fetch_add(1, Ordering::Relaxed);
+                let result = match request.take() {
+                    Some(request) => Ok(request),
+                    None => Err(InferenceError::from_create_error(
+                        provider::CreateStreamRequestError::RequestTimeout,
+                    )),
+                };
+                async move { result }
+            },
+        )
+        .await
+    });
+
+    push_command(&system, "retry-pausing", AgentCommand::Pause).await;
+    wait_for_actor_state(&system, "retry-pausing", AgentActorState::Pausing).await;
+    sender
+        .send(Err(provider::CreateStreamRequestError::ConnectionError {
+            url: "https://example.com".to_owned(),
+        }))
+        .await
+        .unwrap();
+    drop(sender);
+
+    assert_eq!(
+        task.await.unwrap().unwrap().unwrap(),
+        AgentActorState::Paused
+    );
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        stored_agent(&system, "retry-pausing").await.actor_state,
+        AgentActorState::Paused.to_string()
+    );
+    assert!(stored_messages(&system, "retry-pausing").await.is_empty());
+}
+
+#[test]
 fn operation_commands_can_pause_resume_and_stop() {
     assert_eq!(
         reduce_operation_command(AgentActorState::Running, AgentCommand::Pause),
@@ -714,7 +1056,14 @@ async fn inference_pause_finishes_output_before_pausing() {
     let request = provider::stream_request_for_test(receiver);
     let task_system = system.clone();
     let task = tokio::spawn(async move {
-        drive_inference_request(&task_system, "inference-pause", &command_queue, request).await
+        drive_inference_request(
+            &task_system,
+            "inference-pause",
+            &command_queue,
+            AgentActorState::Running,
+            request,
+        )
+        .await
     });
 
     push_command(&system, "inference-pause", AgentCommand::Pause).await;
@@ -750,7 +1099,14 @@ async fn inference_pause_can_resume_and_upgrade_to_stop() {
     let task_system = system.clone();
     let task_queue = command_queue.clone();
     let task = tokio::spawn(async move {
-        drive_inference_request(&task_system, "inference-resume", &task_queue, request).await
+        drive_inference_request(
+            &task_system,
+            "inference-resume",
+            &task_queue,
+            AgentActorState::Running,
+            request,
+        )
+        .await
     });
     push_command(&system, "inference-resume", AgentCommand::Pause).await;
     wait_for_actor_state(&system, "inference-resume", AgentActorState::Pausing).await;
@@ -772,7 +1128,14 @@ async fn inference_pause_can_resume_and_upgrade_to_stop() {
     let request = provider::stream_request_for_test(receiver);
     let task_system = system.clone();
     let task = tokio::spawn(async move {
-        drive_inference_request(&task_system, "inference-resume", &command_queue, request).await
+        drive_inference_request(
+            &task_system,
+            "inference-resume",
+            &command_queue,
+            AgentActorState::Running,
+            request,
+        )
+        .await
     });
     push_command(&system, "inference-resume", AgentCommand::Pause).await;
     wait_for_actor_state(&system, "inference-resume", AgentActorState::Pausing).await;
