@@ -18,6 +18,7 @@ pub fn ModalRoot() -> impl IntoView {
             Some(Modal::Presets) => view! { <PresetListDialog /> }.into_any(),
             Some(Modal::PresetForm(existing)) => view! { <PresetForm existing /> }.into_any(),
             Some(Modal::AgentConfig(agent)) => view! { <AgentConfigDialog agent /> }.into_any(),
+            Some(Modal::CacheHeartbeat(agent)) => view! { <CacheHeartbeatDialog agent /> }.into_any(),
             Some(Modal::Preview(preview)) => view! { <super::media::AttachmentPreviewDialog preview /> }.into_any(),
         }}
     }
@@ -204,6 +205,35 @@ impl RetrySignals {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CacheHeartbeatSignals {
+    interval: RwSignal<String>,
+    minimal_context: RwSignal<String>,
+}
+
+impl CacheHeartbeatSignals {
+    fn new(interval: i64, minimal_context: i64) -> Self {
+        Self {
+            interval: RwSignal::new(interval.to_string()),
+            minimal_context: RwSignal::new(minimal_context.to_string()),
+        }
+    }
+
+    fn parse(self) -> Result<(i64, i64), &'static str> {
+        let parse = |value: String| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|value| *value >= 0)
+                .ok_or("心跳间隔和最小上下文必须是非负整数")
+        };
+        Ok((
+            parse(self.interval.get_untracked())?,
+            parse(self.minimal_context.get_untracked())?,
+        ))
+    }
+}
+
 #[component]
 fn ProviderModelFields(
     provider_id: RwSignal<String>,
@@ -212,6 +242,7 @@ fn ProviderModelFields(
     preset: RwSignal<Preset>,
     network: NetworkSignals,
     retry: RetrySignals,
+    cache_heartbeat: CacheHeartbeatSignals,
 ) -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
 
@@ -285,12 +316,24 @@ fn ProviderModelFields(
             <RetryNumberField label="服务端错误（API Key 错误除外）" value=retry.server />
             <RetryNumberField label="模型输出异常" value=retry.malformed_output />
         </div></fieldset>
+        <fieldset class="network-fields"><legend>"缓存保活"</legend><div class="form-grid">
+            <NonNegativeNumberField label="心跳间隔（分钟，0 关闭）" value=cache_heartbeat.interval />
+            <NonNegativeNumberField label="最小上下文（token）" value=cache_heartbeat.minimal_context />
+        </div><p class="cache-heartbeat-note">"执行缓存保活必须同时设置非零心跳间隔和正保活时长。"</p></fieldset>
     }
 }
 
 #[component]
 fn NumberField(label: &'static str, value: RwSignal<String>) -> impl IntoView {
     view! { <label class="field"><span>{label}</span><input type="number" min="1" step="1" prop:value=move || value.get() on:input=move |event| {
+        let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
+        value.set(target.value());
+    } /></label> }
+}
+
+#[component]
+fn NonNegativeNumberField(label: &'static str, value: RwSignal<String>) -> impl IntoView {
+    view! { <label class="field"><span>{label}</span><input type="number" min="0" step="1" prop:value=move || value.get() on:input=move |event| {
         let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
         value.set(target.value());
     } /></label> }
@@ -341,6 +384,61 @@ fn apply_model_defaults(
     }
 }
 
+const MILLISECONDS_PER_HOUR: f64 = 60.0 * 60.0 * 1_000.0;
+const I64_UPPER_BOUND_EXCLUSIVE: f64 = 9_223_372_036_854_775_808.0;
+const CACHE_HEARTBEAT_DURATION_ERROR: &str =
+    "保活时长必须是有限的非负数值，且换算后的截止时间不能超出 i64 范围";
+
+fn cache_heartbeat_deadline(value: &str, now_ms: i64) -> Result<Option<i64>, &'static str> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let hours = value
+        .parse::<f64>()
+        .map_err(|_| CACHE_HEARTBEAT_DURATION_ERROR)?;
+    if !hours.is_finite() || hours < 0.0 {
+        return Err(CACHE_HEARTBEAT_DURATION_ERROR);
+    }
+    if hours == 0.0 {
+        return Ok(None);
+    }
+    let deadline = (now_ms as f64 + hours * MILLISECONDS_PER_HOUR).round();
+    if !deadline.is_finite() || deadline < i64::MIN as f64 || deadline >= I64_UPPER_BOUND_EXCLUSIVE
+    {
+        return Err(CACHE_HEARTBEAT_DURATION_ERROR);
+    }
+    Ok(Some(deadline as i64))
+}
+
+fn remaining_cache_heartbeat_hours(deadline: Option<i64>, now_ms: i64) -> Option<String> {
+    let remaining_ms = i128::from(deadline?) - i128::from(now_ms);
+    if remaining_ms <= 0 {
+        return None;
+    }
+    let hours = remaining_ms as f64 / MILLISECONDS_PER_HOUR;
+    let formatted = format!("{hours:.9}");
+    Some(
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned(),
+    )
+}
+
+fn cache_heartbeat_deadline_for_save(
+    value: &str,
+    initial_value: &str,
+    initial_deadline: Option<i64>,
+    now_ms: i64,
+) -> Result<Option<i64>, &'static str> {
+    // 剩余小时数只是绝对截止时间的另一种表示；未修改时保留原值，避免普通编辑延长保活。
+    if value == initial_value {
+        return Ok(initial_deadline);
+    }
+    cache_heartbeat_deadline(value, now_ms)
+}
+
 #[component]
 fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
@@ -355,6 +453,8 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
         network_error_retry: 0,
         server_error_retry: 0,
         malformed_output_retry: 0,
+        cache_heartbeat_interval: 0,
+        cache_heartbeat_minimal_context: 0,
     });
     let name = RwSignal::new(defaults.name);
     let description = RwSignal::new(defaults.description);
@@ -368,6 +468,10 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
         defaults.network_error_retry,
         defaults.server_error_retry,
         defaults.malformed_output_retry,
+    );
+    let cache_heartbeat = CacheHeartbeatSignals::new(
+        defaults.cache_heartbeat_interval,
+        defaults.cache_heartbeat_minimal_context,
     );
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
@@ -391,6 +495,14 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
                 return;
             }
         };
+        let (cache_heartbeat_interval, cache_heartbeat_minimal_context) =
+            match cache_heartbeat.parse() {
+                Ok(cache_heartbeat) => cache_heartbeat,
+                Err(message) => {
+                    error.set(Some(message.to_owned()));
+                    return;
+                }
+            };
         if name.get_untracked().trim().is_empty() {
             error.set(Some("预设名称不能为空".to_owned()));
             return;
@@ -415,6 +527,8 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
                 network_error_retry,
                 server_error_retry,
                 malformed_output_retry,
+                cache_heartbeat_interval,
+                cache_heartbeat_minimal_context,
             )
             .await
             {
@@ -440,7 +554,7 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
                     <label class="field"><span>"预设名称"</span><input autofocus disabled=is_edit prop:value=move || name.get() on:input=move |event| name.set(event_target_value(&event)) /></label>
                     <label class="field full"><span>"描述"</span><input prop:value=move || description.get() placeholder="可选" on:input=move |event| description.set(event_target_value(&event)) /></label>
                 </div>
-                <ProviderModelFields provider_id model_id format preset network retry />
+                <ProviderModelFields provider_id model_id format preset network retry cache_heartbeat />
                 <label class="field full key-field"><span>{if is_edit { "更新 API Key（留空则保留）" } else { "API Key" }}</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
                 <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(Some(Modal::Presets))>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存预设" }}</button></div>
@@ -513,6 +627,10 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
         agent.server_error_retry,
         agent.malformed_output_retry,
     );
+    let cache_heartbeat = CacheHeartbeatSignals::new(
+        agent.cache_heartbeat_interval,
+        agent.cache_heartbeat_minimal_context,
+    );
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let agent_name = agent.name.clone();
@@ -534,7 +652,16 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
                 return;
             }
         };
+        let (cache_heartbeat_interval, cache_heartbeat_minimal_context) =
+            match cache_heartbeat.parse() {
+                Ok(cache_heartbeat) => cache_heartbeat,
+                Err(message) => {
+                    error.set(Some(message.to_owned()));
+                    return;
+                }
+            };
         saving.set(true);
+        error.set(None);
         let id = agent.id.clone();
         let key_value = key.get_untracked();
         spawn_local(async move {
@@ -549,6 +676,8 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
                 network_error_retry,
                 server_error_retry,
                 malformed_output_retry,
+                cache_heartbeat_interval,
+                cache_heartbeat_minimal_context,
             )
             .await
             {
@@ -566,13 +695,112 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
         <Dialog title="配置 Agent" subtitle="仅允许配置离线且未归档的 Agent" on_close=close>
             <form on:submit=save>
                 <div class="config-agent-name">"正在配置 "<strong>{agent_name}</strong></div>
-                <ProviderModelFields provider_id model_id format preset network retry />
+                <ProviderModelFields provider_id model_id format preset network retry cache_heartbeat />
                 <label class="field full key-field"><span>"更新 API Key（留空则保留）"</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
                 <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存配置" }}</button></div>
             </form>
         </Dialog>
     }
+}
+
+#[component]
+fn CacheHeartbeatDialog(agent: Agent) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let opened_at = js_sys::Date::now() as i64;
+    let initial_max_cache_heartbeat_time = agent
+        .max_cache_heartbeat_time
+        .filter(|deadline| *deadline > opened_at);
+    let initial_cache_heartbeat_duration =
+        remaining_cache_heartbeat_hours(initial_max_cache_heartbeat_time, opened_at)
+            .unwrap_or_default();
+    let cache_heartbeat_duration = RwSignal::new(initial_cache_heartbeat_duration.clone());
+    let archived = agent.archived;
+    let context_summary = format!("当前上下文：{} tokens", agent.context_size);
+    let inference_summary = format!(
+        "最近普通推理：{}",
+        format_optional_timestamp(agent.last_inference_request_time)
+    );
+    let heartbeat_summary = format!(
+        "最近缓存保活：{}",
+        format_optional_timestamp(agent.last_cache_heartbeat_time)
+    );
+    let interval_summary = format!("心跳间隔：{} 分钟", agent.cache_heartbeat_interval);
+    let minimal_context_summary = format!(
+        "最小上下文：{} tokens",
+        agent.cache_heartbeat_minimal_context
+    );
+    let saving = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let agent_name = agent.name.clone();
+    let close = move || app.modal.set(None);
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        if archived {
+            error.set(Some("归档 Agent 不能修改缓存保活".to_owned()));
+            return;
+        }
+        if saving.get_untracked() {
+            return;
+        }
+        let max_cache_heartbeat_time = match cache_heartbeat_deadline_for_save(
+            &cache_heartbeat_duration.get_untracked(),
+            &initial_cache_heartbeat_duration,
+            initial_max_cache_heartbeat_time,
+            js_sys::Date::now() as i64,
+        ) {
+            Ok(deadline) => deadline,
+            Err(message) => {
+                error.set(Some(message.to_owned()));
+                return;
+            }
+        };
+        saving.set(true);
+        error.set(None);
+        let id = agent.id.clone();
+        spawn_local(async move {
+            match api::toggle_cache_heartbeat(&id, max_cache_heartbeat_time).await {
+                Ok(saved) => {
+                    app.upsert_agent(saved);
+                    app.modal.set(None);
+                    app.toast("缓存保活已更新".to_owned(), false);
+                }
+                Err(api_error) => error.set(Some(api_error.to_string())),
+            }
+            saving.set(false);
+        });
+    };
+    view! {
+        <Dialog title="缓存保活" subtitle="独立设置保活截止时间；运行、暂停或停止状态均可保存" on_close=close>
+            <form on:submit=save>
+                <div class="config-agent-name">"正在设置 "<strong>{agent_name}</strong></div>
+                <label class="field full cache-heartbeat-duration"><span>"保活时长（小时）"</span><input autofocus type="number" min="0" step="any" placeholder="空或 0 表示不执行保活" disabled=move || archived || saving.get() prop:value=move || cache_heartbeat_duration.get() on:input=move |event| cache_heartbeat_duration.set(event_target_value(&event)) /></label>
+                <p class="cache-heartbeat-note">"正数从本次保存时刻起算；未修改已有剩余时长时保留原截止时间。清空或输入 0 可关闭。"</p>
+                <div class="cache-heartbeat-summary"><span>{context_summary}</span><span>{inference_summary}</span><span>{heartbeat_summary}</span><span>{interval_summary}</span><span>{minimal_context_summary}</span></div>
+                <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
+                <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || archived || saving.get()>{move || if saving.get() { "保存中…" } else { "保存保活设置" }}</button></div>
+            </form>
+        </Dialog>
+    }
+}
+
+fn format_optional_timestamp(timestamp: Option<i64>) -> String {
+    let Some(timestamp) = timestamp else {
+        return "无".to_owned();
+    };
+    let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(timestamp as f64));
+    if !date.get_time().is_finite() {
+        return timestamp.to_string();
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        date.get_full_year(),
+        date.get_month() + 1,
+        date.get_date(),
+        date.get_hours(),
+        date.get_minutes(),
+        date.get_seconds()
+    )
 }
 
 fn event_target_value(event: &web_sys::Event) -> String {
@@ -609,3 +837,78 @@ pub fn format_bytes(bytes: u64) -> String {
 }
 
 use wasm_bindgen::JsCast;
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        cache_heartbeat_deadline, cache_heartbeat_deadline_for_save,
+        remaining_cache_heartbeat_hours,
+    };
+
+    const NOW: i64 = 1_700_000_000_000;
+
+    #[test]
+    fn cache_heartbeat_hours_convert_to_absolute_unix_milliseconds() {
+        assert_eq!(cache_heartbeat_deadline("", NOW), Ok(None));
+        assert_eq!(cache_heartbeat_deadline("  ", NOW), Ok(None));
+        assert_eq!(cache_heartbeat_deadline("0", NOW), Ok(None));
+        assert_eq!(cache_heartbeat_deadline("0.0", NOW), Ok(None));
+        assert_eq!(
+            cache_heartbeat_deadline("1.5", NOW),
+            Ok(Some(NOW + 5_400_000))
+        );
+        assert_eq!(
+            cache_heartbeat_deadline("0.5", NOW),
+            Ok(Some(NOW + 1_800_000))
+        );
+    }
+
+    #[test]
+    fn cache_heartbeat_hours_reject_invalid_or_out_of_range_values() {
+        for value in ["NaN", "inf", "-inf", "-1", "not-a-number", "1e100"] {
+            assert!(
+                cache_heartbeat_deadline(value, NOW).is_err(),
+                "expected {value:?} to be rejected"
+            );
+        }
+        assert!(cache_heartbeat_deadline("1", i64::MAX).is_err());
+    }
+
+    #[test]
+    fn remaining_cache_heartbeat_hours_are_precise_and_expire_to_empty() {
+        assert_eq!(
+            remaining_cache_heartbeat_hours(Some(NOW + 5_400_000), NOW).as_deref(),
+            Some("1.5")
+        );
+        assert_eq!(
+            remaining_cache_heartbeat_hours(Some(NOW + 1), NOW).as_deref(),
+            Some("0.000000278")
+        );
+        assert_eq!(remaining_cache_heartbeat_hours(Some(NOW), NOW), None);
+        assert_eq!(remaining_cache_heartbeat_hours(Some(NOW - 1), NOW), None);
+        assert_eq!(remaining_cache_heartbeat_hours(None, NOW), None);
+    }
+
+    #[test]
+    fn unchanged_remaining_hours_preserve_the_original_deadline() {
+        let original_deadline = NOW + 3_600_000;
+        let initial_value = remaining_cache_heartbeat_hours(Some(original_deadline), NOW).unwrap();
+        assert_eq!(
+            cache_heartbeat_deadline_for_save(
+                &initial_value,
+                &initial_value,
+                Some(original_deadline),
+                NOW + 600_000,
+            ),
+            Ok(Some(original_deadline))
+        );
+        assert_eq!(
+            cache_heartbeat_deadline_for_save("2", &initial_value, Some(original_deadline), NOW),
+            Ok(Some(NOW + 7_200_000))
+        );
+        assert_eq!(
+            cache_heartbeat_deadline_for_save("", "", None, NOW),
+            Ok(None)
+        );
+    }
+}

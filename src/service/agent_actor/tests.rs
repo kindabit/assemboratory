@@ -78,6 +78,12 @@ async fn system_with_agent(agent_id: &str) -> System {
                 network_error_retry: Set(0),
                 server_error_retry: Set(0),
                 malformed_output_retry: Set(0),
+                context_size: Set(0),
+                cache_heartbeat_interval: Set(0),
+                cache_heartbeat_minimal_context: Set(0),
+                last_inference_request_time: Set(None),
+                last_cache_heartbeat_time: Set(None),
+                max_cache_heartbeat_time: Set(None),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),
@@ -731,7 +737,7 @@ async fn retries_each_error_category_and_persists_only_the_successful_attempt() 
     let system = system_with_agent("retry-success").await;
     set_retry_policy(&system, "retry-success", 1, 1, 1).await;
     let command_queue = actor_command_queue(&system, "retry-success").await.unwrap();
-    let snapshot = load_inference_snapshot(&system, "retry-success")
+    let (agent, messages) = load_inference_input(&system, "retry-success")
         .await
         .unwrap();
     let mut events = system
@@ -741,8 +747,13 @@ async fn retries_each_error_category_and_persists_only_the_successful_attempt() 
         .unwrap();
     let mut attempts = 0;
 
-    let state =
-        run_inference_with_retry(&system, "retry-success", &command_queue, snapshot, |_| {
+    let state = run_inference_with_retry(
+        &system,
+        "retry-success",
+        &command_queue,
+        agent,
+        messages,
+        |_, _| {
             attempts += 1;
             let result = match attempts {
                 1 => Err(InferenceError::from_create_error(
@@ -772,16 +783,21 @@ async fn retries_each_error_category_and_persists_only_the_successful_attempt() 
                 _ => unreachable!("unexpected attempt"),
             };
             async move { result }
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     assert_eq!(state, AgentActorState::Running);
     assert_eq!(attempts, 4);
     let messages = stored_messages(&system, "retry-success").await;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].text.as_deref(), Some("after retries"));
+    let agent = stored_agent(&system, "retry-success").await;
+    assert_eq!(agent.context_size, 2);
+    assert!(agent.last_inference_request_time.is_some());
+    assert_eq!(agent.last_cache_heartbeat_time, None);
 
     let mut started = 0;
     let mut finished = Vec::new();
@@ -801,19 +817,24 @@ async fn retry_limit_counts_retries_after_the_initial_attempt() {
     let system = system_with_agent("retry-limit").await;
     set_retry_policy(&system, "retry-limit", 2, 0, 0).await;
     let command_queue = actor_command_queue(&system, "retry-limit").await.unwrap();
-    let snapshot = load_inference_snapshot(&system, "retry-limit")
-        .await
-        .unwrap();
+    let (agent, messages) = load_inference_input(&system, "retry-limit").await.unwrap();
     let mut attempts = 0;
 
-    let error = run_inference_with_retry(&system, "retry-limit", &command_queue, snapshot, |_| {
-        attempts += 1;
-        async move {
-            Err(InferenceError::from_create_error(
-                provider::CreateStreamRequestError::RequestTimeout,
-            ))
-        }
-    })
+    let error = run_inference_with_retry(
+        &system,
+        "retry-limit",
+        &command_queue,
+        agent,
+        messages,
+        |_, _| {
+            attempts += 1;
+            async move {
+                Err(InferenceError::from_create_error(
+                    provider::CreateStreamRequestError::RequestTimeout,
+                ))
+            }
+        },
+    )
     .await
     .unwrap()
     .unwrap_err();
@@ -821,6 +842,9 @@ async fn retry_limit_counts_retries_after_the_initial_attempt() {
     assert!(error.contains("request timeout"));
     assert_eq!(attempts, 3);
     assert!(stored_messages(&system, "retry-limit").await.is_empty());
+    let agent = stored_agent(&system, "retry-limit").await;
+    assert_eq!(agent.context_size, 0);
+    assert!(agent.last_inference_request_time.is_some());
 }
 
 #[tokio::test]
@@ -828,17 +852,24 @@ async fn invalid_api_key_is_not_retried() {
     let system = system_with_agent("retry-key").await;
     set_retry_policy(&system, "retry-key", -1, -1, -1).await;
     let command_queue = actor_command_queue(&system, "retry-key").await.unwrap();
-    let snapshot = load_inference_snapshot(&system, "retry-key").await.unwrap();
+    let (agent, messages) = load_inference_input(&system, "retry-key").await.unwrap();
     let mut attempts = 0;
 
-    let error = run_inference_with_retry(&system, "retry-key", &command_queue, snapshot, |_| {
-        attempts += 1;
-        async move {
-            Err(InferenceError::from_create_error(
-                provider::CreateStreamRequestError::InvalidApiKey,
-            ))
-        }
-    })
+    let error = run_inference_with_retry(
+        &system,
+        "retry-key",
+        &command_queue,
+        agent,
+        messages,
+        |_, _| {
+            attempts += 1;
+            async move {
+                Err(InferenceError::from_create_error(
+                    provider::CreateStreamRequestError::InvalidApiKey,
+                ))
+            }
+        },
+    )
     .await
     .unwrap()
     .unwrap_err();
@@ -852,22 +883,27 @@ async fn pause_command_is_applied_between_retry_attempts() {
     let system = system_with_agent("retry-pause").await;
     set_retry_policy(&system, "retry-pause", -1, 0, 0).await;
     let command_queue = actor_command_queue(&system, "retry-pause").await.unwrap();
-    let snapshot = load_inference_snapshot(&system, "retry-pause")
-        .await
-        .unwrap();
+    let (agent, messages) = load_inference_input(&system, "retry-pause").await.unwrap();
     push_command(&system, "retry-pause", AgentCommand::Pause).await;
     let mut attempts = 0;
 
-    let state = run_inference_with_retry(&system, "retry-pause", &command_queue, snapshot, |_| {
-        attempts += 1;
-        async move {
-            Err(InferenceError::from_create_error(
-                provider::CreateStreamRequestError::ConnectionError {
-                    url: "https://example.com".to_owned(),
-                },
-            ))
-        }
-    })
+    let state = run_inference_with_retry(
+        &system,
+        "retry-pause",
+        &command_queue,
+        agent,
+        messages,
+        |_, _| {
+            attempts += 1;
+            async move {
+                Err(InferenceError::from_create_error(
+                    provider::CreateStreamRequestError::ConnectionError {
+                        url: "https://example.com".to_owned(),
+                    },
+                ))
+            }
+        },
+    )
     .await
     .unwrap()
     .unwrap();
@@ -890,7 +926,7 @@ async fn pausing_attempt_failure_finishes_pause_instead_of_retrying() {
     let system = system_with_agent("retry-pausing").await;
     set_retry_policy(&system, "retry-pausing", 1, 0, 0).await;
     let command_queue = actor_command_queue(&system, "retry-pausing").await.unwrap();
-    let snapshot = load_inference_snapshot(&system, "retry-pausing")
+    let (agent, messages) = load_inference_input(&system, "retry-pausing")
         .await
         .unwrap();
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
@@ -905,8 +941,9 @@ async fn pausing_attempt_failure_finishes_pause_instead_of_retrying() {
             &task_system,
             "retry-pausing",
             &task_queue,
-            snapshot,
-            move |_| {
+            agent,
+            messages,
+            move |_, _| {
                 task_attempts.fetch_add(1, Ordering::Relaxed);
                 let result = match request.take() {
                     Some(request) => Ok(request),

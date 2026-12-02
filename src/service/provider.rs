@@ -15,7 +15,8 @@ use crate::{
     },
     types::{
         AbstractCotMessage, AbstractMessage, AbstractOutputMessage, AbstractToolCallMessage,
-        ModelResponse, ModelResponseDelta, ModelResponseSnapshot, NetworkParameter,
+        AbstractToolResultMessage, ModelResponse, ModelResponseDelta, ModelResponseSnapshot,
+        NetworkParameter,
     },
 };
 
@@ -27,6 +28,97 @@ pub struct RequestParameterBundle {
     pub key: String,
     pub messages: Vec<AbstractMessage>,
     pub network_parameter: NetworkParameter,
+    /// 仅用于限制辅助请求的输出；正常对话请求为 None。
+    pub max_tokens: Option<u32>,
+}
+
+/// 校验抽象消息是否构成可发给模型的完整对话轮次。
+///
+/// 忽略尾部 System 后必须以 User 或 ToolResult 结束，每个 ToolCall 必须
+/// 按声明顺序得到紧邻的 ToolResult，且结果发送期间不能插入 assistant 内容或新调用。
+pub(crate) fn validate_message_sequence(
+    messages: &[AbstractMessage],
+) -> Result<(), CreateStreamRequestError> {
+    fn invalid(reason: impl Into<String>) -> CreateStreamRequestError {
+        CreateStreamRequestError::InvalidMessageSequence {
+            reason: reason.into(),
+        }
+    }
+
+    if !matches!(
+        messages
+            .iter()
+            .rev()
+            .find(|message| !matches!(message, AbstractMessage::System(_))),
+        Some(AbstractMessage::User(_) | AbstractMessage::ToolResult(_))
+    ) {
+        return Err(invalid(
+            "messages must contain a non-system message and end with User or ToolResult when System messages are ignored",
+        ));
+    }
+
+    let mut pending_tool_calls = std::collections::VecDeque::new();
+    let mut receiving_tool_results = false;
+
+    for (index, message) in messages.iter().enumerate() {
+        match message {
+            AbstractMessage::System(_) => {
+                if !pending_tool_calls.is_empty() {
+                    return Err(invalid(format!(
+                        "System at index {index} cannot separate ToolCall messages from their ToolResult messages"
+                    )));
+                }
+            }
+            AbstractMessage::User(_) => {
+                if !pending_tool_calls.is_empty() {
+                    return Err(invalid(format!(
+                        "User at index {index} arrives before all ToolCall messages have matching ToolResult messages"
+                    )));
+                }
+            }
+            AbstractMessage::Cot(_) | AbstractMessage::Output(_) => {
+                if receiving_tool_results && !pending_tool_calls.is_empty() {
+                    return Err(invalid(format!(
+                        "assistant content at index {index} cannot interrupt ToolResult messages"
+                    )));
+                }
+            }
+            AbstractMessage::ToolCall(AbstractToolCallMessage { id, .. }) => {
+                if receiving_tool_results && !pending_tool_calls.is_empty() {
+                    return Err(invalid(format!(
+                        "ToolCall at index {index} cannot be added while an earlier group is receiving ToolResult messages"
+                    )));
+                }
+
+                receiving_tool_results = false;
+                pending_tool_calls.push_back((index, id.as_str()));
+            }
+            AbstractMessage::ToolResult(AbstractToolResultMessage { id, .. }) => {
+                let Some((call_index, expected_id)) = pending_tool_calls.front().copied() else {
+                    return Err(invalid(format!(
+                        "ToolResult at index {index} has no pending ToolCall"
+                    )));
+                };
+
+                if id != expected_id {
+                    return Err(invalid(format!(
+                        "ToolResult at index {index} has ID {id:?}, but ToolCall at index {call_index} expects {expected_id:?}"
+                    )));
+                }
+
+                pending_tool_calls.pop_front();
+                receiving_tool_results = true;
+            }
+        }
+    }
+
+    if let Some((index, id)) = pending_tool_calls.front() {
+        return Err(invalid(format!(
+            "ToolCall at index {index} with ID {id:?} has no matching ToolResult"
+        )));
+    }
+
+    Ok(())
 }
 
 type ModelResponseStream = Pin<
@@ -197,14 +289,7 @@ pub async fn create_stream_request(
         parameter.preset,
     )?;
     let stream = create_model_response_stream::create_model_response_stream(
-        provider,
-        model,
-        tool_store,
-        parameter.format,
-        parameter.preset,
-        &parameter.key,
-        parameter.messages,
-        &parameter.network_parameter,
+        provider, model, tool_store, parameter,
     )
     .await?;
     Ok(StreamRequest {

@@ -5,11 +5,11 @@ use serde_json::Value;
 
 use crate::{
     service::{
-        provider::{CreateStreamRequestError, ModelResponseStream},
-        provider_store::types::{Format, Model, Preset, Provider, ProviderTag},
+        provider::{CreateStreamRequestError, ModelResponseStream, RequestParameterBundle},
+        provider_store::types::{Format, Model, Provider, ProviderTag},
         tool_store::ToolStore,
     },
-    types::{AbstractMessage, NetworkParameter},
+    types::NetworkParameter,
 };
 
 mod sse_decoder;
@@ -20,24 +20,11 @@ pub async fn create_model_response_stream(
     provider: &Provider,
     model: &Model,
     tool_store: &ToolStore,
-    format: Format,
-    preset: Preset,
-    key: &str,
-    messages: Vec<AbstractMessage>,
-    network_parameter: &NetworkParameter,
+    parameter: RequestParameterBundle,
 ) -> Result<ModelResponseStream, CreateStreamRequestError> {
-    match format {
+    match parameter.format {
         Format::OpenAIChatCompletions => {
-            openai_chat_completions::request_stream(
-                provider,
-                model,
-                preset,
-                tool_store,
-                key,
-                messages,
-                network_parameter,
-            )
-            .await
+            openai_chat_completions::request_stream(provider, model, tool_store, parameter).await
         }
     }
 }

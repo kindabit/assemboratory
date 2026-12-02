@@ -213,6 +213,8 @@ pub async fn upsert_preset(
     network_error_retry: i64,
     server_error_retry: i64,
     malformed_output_retry: i64,
+    cache_heartbeat_interval: i64,
+    cache_heartbeat_minimal_context: i64,
 ) -> Result<AgentPreset, ApiError> {
     post_mutation(
         "/agent-preset/upsert-agent-preset",
@@ -228,6 +230,8 @@ pub async fn upsert_preset(
             "network_error_retry": network_error_retry,
             "server_error_retry": server_error_retry,
             "malformed_output_retry": malformed_output_retry,
+            "cache_heartbeat_interval": cache_heartbeat_interval,
+            "cache_heartbeat_minimal_context": cache_heartbeat_minimal_context,
         }),
     )
     .await
@@ -253,6 +257,8 @@ pub async fn config_agent(
     network_error_retry: i64,
     server_error_retry: i64,
     malformed_output_retry: i64,
+    cache_heartbeat_interval: i64,
+    cache_heartbeat_minimal_context: i64,
 ) -> Result<Agent, ApiError> {
     post_mutation(
         "/agent/config-agent",
@@ -268,7 +274,23 @@ pub async fn config_agent(
                 "network_error_retry": network_error_retry,
                 "server_error_retry": server_error_retry,
                 "malformed_output_retry": malformed_output_retry,
+                "cache_heartbeat_interval": cache_heartbeat_interval,
+                "cache_heartbeat_minimal_context": cache_heartbeat_minimal_context,
             }
+        }),
+    )
+    .await
+}
+
+pub async fn toggle_cache_heartbeat(
+    agent_id: &str,
+    max_cache_heartbeat_time: Option<i64>,
+) -> Result<Agent, ApiError> {
+    post_mutation(
+        "/agent/toggle-cache-heartbeat",
+        &serde_json::json!({
+            "agent_id": agent_id,
+            "max_cache_heartbeat_time": max_cache_heartbeat_time,
         }),
     )
     .await

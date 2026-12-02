@@ -89,6 +89,10 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
             post(agent::config_agent::config_agent),
         )
         .route(
+            "/agent/toggle-cache-heartbeat",
+            post(agent::toggle_cache_heartbeat::toggle_cache_heartbeat),
+        )
+        .route(
             "/agent/message-agent",
             post(message_agent::message_agent).layer(DefaultBodyLimit::disable()),
         )

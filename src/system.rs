@@ -20,6 +20,7 @@ use crate::{
         agent_actor::{AgentActorState, SpawnAgentActorError, spawn_agent_actor},
         agent_command_hub::{AgentCommandHub, CreateQueueError},
         agent_event_hub::{AgentEventHub, CreateTopicError},
+        cache_heartbeat::CacheHeartbeatService,
         persistence::{self, Persistence, entity},
         provider_store::{self, ProviderStore},
         server_event_hub::ServerEventHub,
@@ -43,6 +44,8 @@ pub struct System {
     agent_event_hub: Arc<AgentEventHub>,
 
     server_event_hub: Arc<ServerEventHub>,
+
+    cache_heartbeat: Arc<CacheHeartbeatService>,
 
     /// 内部致命错误通过它请求进程入口立即关闭，不直接清理 System。
     immediate_shutdown_signal: CancellationToken,
@@ -68,6 +71,7 @@ impl System {
             agent_command_hub: Arc::new(AgentCommandHub::new()),
             agent_event_hub: Arc::new(AgentEventHub::new()),
             server_event_hub: Arc::new(ServerEventHub::new()),
+            cache_heartbeat: Arc::new(CacheHeartbeatService::new()),
             immediate_shutdown_signal: CancellationToken::new(),
             safe_shutdown_signal: CancellationToken::new(),
             shutdown_complete: Arc::new(Mutex::new(false)),
@@ -157,6 +161,7 @@ impl System {
         for agent in agents_to_recover {
             spawn_agent_actor(system.clone(), agent.id).map_err(NewError::FailToSpawnAgentActor)?;
         }
+        system.cache_heartbeat.start(system.clone()).await;
         Ok(system)
     }
 
@@ -261,6 +266,8 @@ impl System {
             return;
         }
 
+        // 先取消并等待巡检，避免关闭数据库后仍有保活请求访问 System。
+        self.cache_heartbeat.shutdown().await;
         self.agent_command_hub.clear_all().await;
         self.agent_event_hub.close_all().await;
         if let Err(error) = self.persistence.close().await {
@@ -461,6 +468,12 @@ mod tests {
                     network_error_retry: Set(0),
                     server_error_retry: Set(0),
                     malformed_output_retry: Set(0),
+                    context_size: Set(0),
+                    cache_heartbeat_interval: Set(0),
+                    cache_heartbeat_minimal_context: Set(0),
+                    last_inference_request_time: Set(None),
+                    last_cache_heartbeat_time: Set(None),
+                    max_cache_heartbeat_time: Set(None),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),

@@ -1,6 +1,8 @@
 pub mod agent_actor;
 pub mod agent_command_hub;
 pub mod agent_event_hub;
+pub mod cache_heartbeat;
+pub mod inference_request;
 pub mod persistence;
 pub mod provider;
 pub mod provider_store;

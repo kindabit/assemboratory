@@ -11,6 +11,7 @@ src/
         http.rs # http 接口
     service/
         agent_actor/
+        cache_heartbeat/
         persistence/
         provider/
         provider_store/
@@ -18,7 +19,9 @@ src/
         agent_actor.rs # Agent 推理循环、事件发布与命令处理
         agent_command_hub.rs # per-agent “客户端 -> 服务端” Agent 命令上传
         agent_event_hub.rs # per-agent “服务端 -> 客户端” Agent 事件广播
-        persistence.rs
+        cache_heartbeat.rs # 缓存保活
+        inference_request.rs # 请求参数组装
+        persistence.rs # 数据库持久化
         provider_store.rs # 推理服务供应商元数据
         provider.rs # 推理服务接口访问
         secret_store.rs # 操作系统 keyring
@@ -27,7 +30,7 @@ src/
     system/
         accepted_request.rs # 请求去重
         agent_preset.rs # Agent Preset 的增删改查
-        agent.rs # Agent 创建、归档、解除归档和删除
+        agent.rs # Agent 创建、归档、解除归档、删除和调整缓存保活时限
         blob.rs # 二进制媒体文件及预览下载
         command_agent.rs # 向 Agent 发送命令
         listen_agent_event.rs # 监听 Agent 事件、获取 Agent 快照与历史

@@ -127,6 +127,12 @@ pub struct Agent {
     pub network_error_retry: i64,
     pub server_error_retry: i64,
     pub malformed_output_retry: i64,
+    pub context_size: i64,
+    pub cache_heartbeat_interval: i64,
+    pub cache_heartbeat_minimal_context: i64,
+    pub last_inference_request_time: Option<i64>,
+    pub last_cache_heartbeat_time: Option<i64>,
+    pub max_cache_heartbeat_time: Option<i64>,
     pub actor_running: bool,
     pub archived: bool,
     pub actor_state: ActorState,
@@ -146,6 +152,8 @@ pub struct AgentPreset {
     pub network_error_retry: i64,
     pub server_error_retry: i64,
     pub malformed_output_retry: i64,
+    pub cache_heartbeat_interval: i64,
+    pub cache_heartbeat_minimal_context: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

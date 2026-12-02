@@ -21,6 +21,12 @@ pub struct AgentSanitized {
     pub network_error_retry: i64,
     pub server_error_retry: i64,
     pub malformed_output_retry: i64,
+    pub context_size: i64,
+    pub cache_heartbeat_interval: i64,
+    pub cache_heartbeat_minimal_context: i64,
+    pub last_inference_request_time: Option<i64>,
+    pub last_cache_heartbeat_time: Option<i64>,
+    pub max_cache_heartbeat_time: Option<i64>,
     pub actor_running: bool,
     pub archived: bool,
     pub actor_state: AgentActorState,
@@ -45,6 +51,12 @@ impl From<entity::agent::Model> for AgentSanitized {
             network_error_retry: model.network_error_retry,
             server_error_retry: model.server_error_retry,
             malformed_output_retry: model.malformed_output_retry,
+            context_size: model.context_size,
+            cache_heartbeat_interval: model.cache_heartbeat_interval,
+            cache_heartbeat_minimal_context: model.cache_heartbeat_minimal_context,
+            last_inference_request_time: model.last_inference_request_time,
+            last_cache_heartbeat_time: model.last_cache_heartbeat_time,
+            max_cache_heartbeat_time: model.max_cache_heartbeat_time,
             actor_running: model.actor_running,
             archived: model.archived,
             actor_state: AgentActorState::from_string(&model.actor_state)
@@ -67,6 +79,8 @@ pub struct AgentPresetSanitized {
     pub network_error_retry: i64,
     pub server_error_retry: i64,
     pub malformed_output_retry: i64,
+    pub cache_heartbeat_interval: i64,
+    pub cache_heartbeat_minimal_context: i64,
 }
 
 impl From<entity::agent_preset::Model> for AgentPresetSanitized {
@@ -86,6 +100,8 @@ impl From<entity::agent_preset::Model> for AgentPresetSanitized {
             network_error_retry: model.network_error_retry,
             server_error_retry: model.server_error_retry,
             malformed_output_retry: model.malformed_output_retry,
+            cache_heartbeat_interval: model.cache_heartbeat_interval,
+            cache_heartbeat_minimal_context: model.cache_heartbeat_minimal_context,
         }
     }
 }

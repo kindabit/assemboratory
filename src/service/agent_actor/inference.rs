@@ -7,20 +7,12 @@ use thiserror::Error;
 
 use crate::{
     service::{
-        agent_command_hub::AgentCommandQueue,
-        agent_event_hub::AgentEvent,
-        persistence::entity,
-        provider::{self, RequestParameterBundle},
-        provider_store::types::{Format, Preset},
-        secret_store,
+        agent_command_hub::AgentCommandQueue, agent_event_hub::AgentEvent,
+        inference_request::create_request_parameter_bundle, persistence::entity, provider,
+        server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
-    types::{
-        AbstractCotMessage, AbstractMedia, AbstractMessage, AbstractMessageType,
-        AbstractOutputMessage, AbstractSystemMessage, AbstractToolCallMessage,
-        AbstractToolResultMessage, AbstractUserMessage, ModelResponse, ModelResponseFinishReason,
-        NetworkParameter,
-    },
+    types::{AbstractMessage, AbstractMessageType, ModelResponse, ModelResponseFinishReason},
 };
 
 use super::{
@@ -29,18 +21,9 @@ use super::{
         receive_latest_command, take_latest_command,
     },
     error::{ActorFatalError, flatten_transaction},
-    message::{message_to_vo, move_inbox_if_user_exists, required_field},
+    message::{message_to_vo, move_inbox_if_user_exists},
     state::{AgentActorState, set_actor_state},
 };
-
-#[derive(Clone)]
-pub(super) struct InferenceSnapshot {
-    agent: entity::agent::Model,
-    messages: Vec<(
-        entity::agent_message::Model,
-        Vec<entity::agent_message_media::Model>,
-    )>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RetryKind {
@@ -196,10 +179,19 @@ impl RetryTracker {
     }
 }
 
-pub(super) async fn load_inference_snapshot(
+pub(super) async fn load_inference_input(
     system: &System,
     agent_id: &str,
-) -> Result<InferenceSnapshot, ActorFatalError> {
+) -> Result<
+    (
+        entity::agent::Model,
+        Vec<(
+            entity::agent_message::Model,
+            Vec<entity::agent_message_media::Model>,
+        )>,
+    ),
+    ActorFatalError,
+> {
     let _locks = system
         .locks()
         .acquire_locks([SystemLockRequest::AgentTransaction {
@@ -224,7 +216,7 @@ pub(super) async fn load_inference_snapshot(
                 for (_, media) in &mut messages {
                     media.sort_by_key(|media| media.position);
                 }
-                Ok(InferenceSnapshot { agent, messages })
+                Ok((agent, messages))
             })
             .await,
     )
@@ -242,6 +234,47 @@ async fn publish_agent_event(
         }])
         .await;
     system.agent_event_hub().publish(agent_id, event).await?;
+    Ok(())
+}
+
+async fn record_inference_request_time(
+    system: &System,
+    agent_id: &str,
+) -> Result<(), ActorFatalError> {
+    let _locks = system
+        .locks()
+        .acquire_locks([
+            SystemLockRequest::AgentTransaction {
+                agent_id: agent_id.to_owned(),
+            },
+            SystemLockRequest::ServerEventHub,
+        ])
+        .await;
+    let agent_id_for_transaction = agent_id.to_owned();
+    let agent = flatten_transaction(
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                let agent = entity::agent::Entity::find_by_id(agent_id_for_transaction.as_str())
+                    .one(transaction)
+                    .await?
+                    .ok_or_else(|| {
+                        ActorFatalError::AgentNotFound(agent_id_for_transaction.clone())
+                    })?;
+                let agent = entity::agent::ActiveModel {
+                    id: Set(agent.id),
+                    last_inference_request_time: Set(Some(chrono::Utc::now().timestamp_millis())),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await?;
+                Ok(agent)
+            })
+            .await,
+    )?;
+    system.server_event_hub().publish(ServerEvent::AgentUpdate {
+        agent: agent.into(),
+    });
     Ok(())
 }
 
@@ -264,12 +297,19 @@ async fn run_inference(
     agent_id: &str,
     command_queue: &AgentCommandQueue,
 ) -> Result<Result<AgentActorState, String>, ActorFatalError> {
-    let snapshot = load_inference_snapshot(system, agent_id).await?;
+    let (agent, messages) = load_inference_input(system, agent_id).await?;
     let request_system = system.clone();
-    run_inference_with_retry(system, agent_id, command_queue, snapshot, move |snapshot| {
-        let system = request_system.clone();
-        async move { create_stream_request(&system, snapshot).await }
-    })
+    run_inference_with_retry(
+        system,
+        agent_id,
+        command_queue,
+        agent,
+        messages,
+        move |agent, messages| {
+            let system = request_system.clone();
+            async move { create_stream_request(&system, agent, messages).await }
+        },
+    )
     .await
 }
 
@@ -277,20 +317,32 @@ pub(super) async fn run_inference_with_retry<F, Fut>(
     system: &System,
     agent_id: &str,
     command_queue: &AgentCommandQueue,
-    snapshot: InferenceSnapshot,
+    agent: entity::agent::Model,
+    messages: Vec<(
+        entity::agent_message::Model,
+        Vec<entity::agent_message_media::Model>,
+    )>,
     mut create_request: F,
 ) -> Result<Result<AgentActorState, String>, ActorFatalError>
 where
-    F: FnMut(InferenceSnapshot) -> Fut + Send,
+    F: FnMut(
+            entity::agent::Model,
+            Vec<(
+                entity::agent_message::Model,
+                Vec<entity::agent_message_media::Model>,
+            )>,
+        ) -> Fut
+        + Send,
     Fut: Future<Output = Result<provider::StreamRequest, InferenceError>> + Send,
 {
-    let policy = RetryPolicy::from_agent(&snapshot.agent);
+    let policy = RetryPolicy::from_agent(&agent);
     let mut retries = RetryTracker::default();
     let mut actor_state = AgentActorState::Running;
 
     loop {
+        record_inference_request_time(system, agent_id).await?;
         publish_agent_event(system, agent_id, AgentEvent::InferenceStarted).await?;
-        let attempt = match create_request(snapshot.clone()).await {
+        let attempt = match create_request(agent.clone(), messages.clone()).await {
             Ok(request) => {
                 drive_inference_request(system, agent_id, command_queue, actor_state, request)
                     .await?
@@ -430,6 +482,8 @@ pub(super) async fn drive_inference_request(
     if let Some(error) = retryable_finish_reason_error(&response.finish_reason) {
         return finish_inference_with_error(system, agent_id, error, actor_state).await;
     }
+    let context_size =
+        i64::from(response.usage.prompt_tokens) + i64::from(response.usage.completion_tokens);
     let output = match validate_model_response(response) {
         Ok(output) => output,
         Err(error) => {
@@ -442,7 +496,7 @@ pub(super) async fn drive_inference_request(
             .await;
         }
     };
-    persist_model_output(system, agent_id, output).await?;
+    persist_model_output(system, agent_id, output, context_size).await?;
     publish_agent_event(
         system,
         agent_id,
@@ -474,105 +528,18 @@ async fn finish_inference_with_error(
 
 async fn create_stream_request(
     system: &System,
-    snapshot: InferenceSnapshot,
+    agent: entity::agent::Model,
+    messages: Vec<(
+        entity::agent_message::Model,
+        Vec<entity::agent_message_media::Model>,
+    )>,
 ) -> Result<provider::StreamRequest, InferenceError> {
-    let InferenceSnapshot { agent, messages } = snapshot;
-    let format = Format::from_string(&agent.format).ok_or_else(|| {
-        InferenceError::non_retryable(format!("invalid provider format: {}", agent.format))
-    })?;
-    let preset = Preset::from_string(&agent.preset).ok_or_else(|| {
-        InferenceError::non_retryable(format!("invalid provider preset: {}", agent.preset))
-    })?;
-    let network_parameter: NetworkParameter =
-        serde_json::from_value(agent.network_parameter.clone()).map_err(|error| {
-            InferenceError::non_retryable(format!(
-                "invalid network parameter {}: {error}",
-                agent.network_parameter
-            ))
-        })?;
-    system
-        .provider_store()
-        .validate_quad(&agent.provider_id, &agent.model_id, format, preset)
-        .map_err(|error| {
-            InferenceError::non_retryable(format!("invalid agent provider configuration: {error}"))
-        })?;
-    let messages = messages
-        .into_iter()
-        .map(|(message, media)| abstract_message_from_persistence(message, media))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(InferenceError::non_retryable)?;
-    let key = secret_store::get(&agent.key_ref).await.map_err(|error| {
-        InferenceError::non_retryable(format!("failed to get provider API key: {error}"))
-    })?;
-
-    provider::create_stream_request(
-        RequestParameterBundle {
-            provider_id: agent.provider_id,
-            model_id: agent.model_id,
-            format,
-            preset,
-            key,
-            messages,
-            network_parameter,
-        },
-        system.tool_store(),
-        system.provider_store(),
-    )
-    .await
-    .map_err(InferenceError::from_create_error)
-}
-
-fn abstract_message_from_persistence(
-    message: entity::agent_message::Model,
-    media: Vec<entity::agent_message_media::Model>,
-) -> Result<AbstractMessage, String> {
-    let message_type = AbstractMessageType::from_string(&message.message_type)
-        .ok_or_else(|| format!("unknown message type: {}", message.message_type))?;
-    if !matches!(
-        message_type,
-        AbstractMessageType::User | AbstractMessageType::ToolResult
-    ) && !media.is_empty()
-    {
-        return Err(format!(
-            "message {} of type {} unexpectedly contains media",
-            message.id, message.message_type
-        ));
-    }
-    let media_list = media
-        .into_iter()
-        .map(|media| AbstractMedia {
-            mime: media.mime,
-            blob: media.blob,
-        })
-        .collect();
-
-    match message_type {
-        AbstractMessageType::System => Ok(AbstractMessage::System(AbstractSystemMessage {
-            text: message.text.unwrap_or_default(),
-        })),
-        AbstractMessageType::User => Ok(AbstractMessage::User(AbstractUserMessage {
-            text: message.text.unwrap_or_default(),
-            media_list,
-        })),
-        AbstractMessageType::Cot => Ok(AbstractMessage::Cot(AbstractCotMessage {
-            text: required_field(message.text, "text", message.id)?,
-        })),
-        AbstractMessageType::Output => Ok(AbstractMessage::Output(AbstractOutputMessage {
-            text: required_field(message.text, "text", message.id)?,
-        })),
-        AbstractMessageType::ToolCall => Ok(AbstractMessage::ToolCall(AbstractToolCallMessage {
-            id: required_field(message.tool_call_id, "tool_call_id", message.id)?,
-            name: required_field(message.tool_name, "tool_name", message.id)?,
-            arguments: required_field(message.tool_arguments, "tool_arguments", message.id)?,
-        })),
-        AbstractMessageType::ToolResult => {
-            Ok(AbstractMessage::ToolResult(AbstractToolResultMessage {
-                id: required_field(message.tool_call_id, "tool_call_id", message.id)?,
-                text: message.text.unwrap_or_default(),
-                media_list,
-            }))
-        }
-    }
+    let parameter = create_request_parameter_bundle(agent, messages, system.provider_store(), None)
+        .await
+        .map_err(|error| InferenceError::non_retryable(error.to_string()))?;
+    provider::create_stream_request(parameter, system.tool_store(), system.provider_store())
+        .await
+        .map_err(InferenceError::from_create_error)
 }
 
 pub(super) fn validate_model_response(
@@ -660,6 +627,7 @@ async fn persist_model_output(
     system: &System,
     agent_id: &str,
     output: Vec<AbstractMessage>,
+    context_size: i64,
 ) -> Result<(), ActorFatalError> {
     let _locks = system
         .locks()
@@ -670,11 +638,12 @@ async fn persist_model_output(
             SystemLockRequest::AgentEventHub {
                 agent_id: agent_id.to_owned(),
             },
+            SystemLockRequest::ServerEventHub,
         ])
         .await;
     let agent_id_for_transaction = agent_id.to_owned();
     let created_at = chrono::Utc::now().timestamp_millis();
-    let messages = flatten_transaction(
+    let (messages, agent) = flatten_transaction(
         system
             .persistence()
             .transaction(async |transaction| {
@@ -724,7 +693,20 @@ async fn persist_model_output(
                     .await?;
                     messages.push(message_to_vo(message, Vec::new()));
                 }
-                Ok(messages)
+                let agent = entity::agent::Entity::find_by_id(agent_id_for_transaction.as_str())
+                    .one(transaction)
+                    .await?
+                    .ok_or_else(|| {
+                        ActorFatalError::AgentNotFound(agent_id_for_transaction.clone())
+                    })?;
+                let agent = entity::agent::ActiveModel {
+                    id: Set(agent.id),
+                    context_size: Set(context_size),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await?;
+                Ok((messages, agent))
             })
             .await,
     )?;
@@ -735,5 +717,8 @@ async fn persist_model_output(
             .publish(agent_id, AgentEvent::MessageAppended { message })
             .await?;
     }
+    system.server_event_hub().publish(ServerEvent::AgentUpdate {
+        agent: agent.into(),
+    });
     Ok(())
 }

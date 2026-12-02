@@ -5,6 +5,7 @@
         "commandcode",
         "deepseek",
         "deque",
+        "keepalive",
         "leptos",
         "reqwest",
         "rustls",

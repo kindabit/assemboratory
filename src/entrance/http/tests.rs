@@ -176,6 +176,8 @@ async fn insert_presets(system: &System) {
                     network_error_retry: Set(0),
                     server_error_retry: Set(0),
                     malformed_output_retry: Set(0),
+                    cache_heartbeat_interval: Set(0),
+                    cache_heartbeat_minimal_context: Set(0),
                     key_ref: Set("shared test key".to_owned()),
                 }
                 .insert(transaction)
@@ -299,6 +301,8 @@ async fn every_system_interface_is_available_over_http() {
         "network_error_retry": 1,
         "server_error_retry": 2,
         "malformed_output_retry": 3,
+        "cache_heartbeat_interval": 5,
+        "cache_heartbeat_minimal_context": 100,
     });
     let (status, body) = json_body(
         post(
@@ -329,6 +333,8 @@ async fn every_system_interface_is_available_over_http() {
     assert_eq!(preset["network_error_retry"], 1);
     assert_eq!(preset["server_error_retry"], 2);
     assert_eq!(preset["malformed_output_retry"], 3);
+    assert_eq!(preset["cache_heartbeat_interval"], 5);
+    assert_eq!(preset["cache_heartbeat_minimal_context"], 100);
     assert!(preset.get("key").is_none());
 
     let mut duplicate_upsert = upsert;
@@ -362,6 +368,10 @@ async fn every_system_interface_is_available_over_http() {
     )
     .await;
     let agent_id = agent["id"].as_str().unwrap().to_owned();
+    assert_eq!(agent["cache_heartbeat_interval"], 5);
+    assert_eq!(agent["cache_heartbeat_minimal_context"], 100);
+    assert_eq!(agent["context_size"], 0);
+    assert_eq!(agent["max_cache_heartbeat_time"], Value::Null);
     let (status, _) = json_body(
         post_with_request_id(&app, "/agent/create-agent", "create-request", create).await,
     )
@@ -388,6 +398,8 @@ async fn every_system_interface_is_available_over_http() {
                 "network_error_retry": 1,
                 "server_error_retry": 2,
                 "malformed_output_retry": 3,
+                "cache_heartbeat_interval": 5,
+                "cache_heartbeat_minimal_context": 100,
             },
         }),
     )
@@ -396,6 +408,21 @@ async fn every_system_interface_is_available_over_http() {
     assert_eq!(configured["network_error_retry"], 1);
     assert_eq!(configured["server_error_retry"], 2);
     assert_eq!(configured["malformed_output_retry"], 3);
+    assert_eq!(configured["cache_heartbeat_interval"], 5);
+    assert_eq!(configured["cache_heartbeat_minimal_context"], 100);
+    assert_eq!(configured["max_cache_heartbeat_time"], Value::Null);
+
+    let toggled = successful_json_with_request_id(
+        &app,
+        "/agent/toggle-cache-heartbeat",
+        "toggle-heartbeat-request",
+        json!({
+            "agent_id": agent_id,
+            "max_cache_heartbeat_time": 2_000_000_000_000_i64,
+        }),
+    )
+    .await;
+    assert_eq!(toggled["max_cache_heartbeat_time"], 2_000_000_000_000_i64);
 
     let empty_snapshot = successful_json(
         &app,
@@ -624,6 +651,7 @@ async fn every_system_interface_is_available_over_http() {
         ("upsert-request", "upsert_agent_preset"),
         ("create-request", "create_agent"),
         ("config-request", "config_agent"),
+        ("toggle-heartbeat-request", "toggle_cache_heartbeat"),
         ("message-request", "message_agent"),
         ("command-request", "command_agent"),
         ("archive-request", "archive_agent"),

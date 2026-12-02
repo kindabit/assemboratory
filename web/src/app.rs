@@ -18,6 +18,7 @@ pub enum Modal {
     Presets,
     PresetForm(Option<AgentPreset>),
     AgentConfig(Agent),
+    CacheHeartbeat(Agent),
     Preview(AttachmentPreview),
 }
 

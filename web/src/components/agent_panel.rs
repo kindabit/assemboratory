@@ -405,6 +405,17 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                         </button>
                     </div>
                 </div>
+                <button
+                    type="button"
+                    class="cache-heartbeat-entry"
+                    disabled=move || current_agent.get().archived
+                    on:click=move |_| {
+                        app.modal.set(Some(Modal::CacheHeartbeat(current_agent.get_untracked())));
+                    }
+                >
+                    <span>{move || cache_heartbeat_entry_label(&current_agent.get(), js_sys::Date::now() as i64)}</span>
+                    <small>"设置"</small>
+                </button>
                 <div class="composer-meta">
                     <span>{move || app.settings.get().send_hint()}</span>
                     <span>{move || app.settings.get().tab_hint()}</span>
@@ -414,6 +425,17 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
             </footer>
         </section>
     }
+}
+
+fn cache_heartbeat_entry_label(agent: &Agent, now_ms: i64) -> String {
+    let status = match agent.max_cache_heartbeat_time {
+        None if agent.cache_heartbeat_interval == 0 => "未开启",
+        None => "未设置时长",
+        Some(deadline) if deadline <= now_ms => "已到期",
+        Some(_) if agent.cache_heartbeat_interval == 0 => "未开启（心跳间隔为 0）",
+        Some(_) => "保活中",
+    };
+    format!("缓存保活 · {status}")
 }
 
 #[derive(Clone)]

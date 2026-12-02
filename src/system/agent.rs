@@ -46,6 +46,10 @@ pub struct ConfigAgentParameter {
     pub server_error_retry: i64,
     /// 模型输出异常时的重试次数，0 表示不重试，负数表示无限重试。
     pub malformed_output_retry: i64,
+    /// 缓存保活间隔，单位为分钟；0 表示关闭。
+    pub cache_heartbeat_interval: i64,
+    /// 触发缓存保活的最小上下文 token 数。
+    pub cache_heartbeat_minimal_context: i64,
 }
 
 impl System {
@@ -101,6 +105,12 @@ impl System {
                     network_error_retry: Set(preset.network_error_retry),
                     server_error_retry: Set(preset.server_error_retry),
                     malformed_output_retry: Set(preset.malformed_output_retry),
+                    context_size: Set(0),
+                    cache_heartbeat_interval: Set(preset.cache_heartbeat_interval),
+                    cache_heartbeat_minimal_context: Set(preset.cache_heartbeat_minimal_context),
+                    last_inference_request_time: Set(None),
+                    last_cache_heartbeat_time: Set(None),
+                    max_cache_heartbeat_time: Set(None),
                     key_ref: Set(preset.key_ref),
                     actor_running: Set(false),
                     archived: Set(false),
@@ -445,6 +455,12 @@ impl System {
         if !parameter.network_parameter.validate() {
             return Err(ConfigAgentError::InvalidNetworkTimeout);
         }
+        if parameter.cache_heartbeat_interval < 0 {
+            return Err(ConfigAgentError::InvalidCacheHeartbeatInterval);
+        }
+        if parameter.cache_heartbeat_minimal_context < 0 {
+            return Err(ConfigAgentError::InvalidCacheHeartbeatMinimalContext);
+        }
         if let Some(key) = parameter.key.as_deref() {
             if key.is_empty() {
                 return Err(ConfigAgentError::EmptyKey);
@@ -478,6 +494,8 @@ impl System {
             network_error_retry,
             server_error_retry,
             malformed_output_retry,
+            cache_heartbeat_interval,
+            cache_heartbeat_minimal_context,
         } = parameter;
         let agent_id = agent_id.to_owned();
         let key_ref = key.as_ref().map(|key| {
@@ -515,6 +533,11 @@ impl System {
                 }
 
                 let previous_key_ref = model.key_ref;
+                let cache_namespace_changed = model.provider_id != provider_id
+                    || model.model_id != model_id
+                    || key_ref
+                        .as_ref()
+                        .is_some_and(|key_ref| key_ref != &previous_key_ref);
                 let model = entity::agent::ActiveModel {
                     id: Set(model.id),
                     provider_id: Set(provider_id),
@@ -525,6 +548,23 @@ impl System {
                     network_error_retry: Set(network_error_retry),
                     server_error_retry: Set(server_error_retry),
                     malformed_output_retry: Set(malformed_output_retry),
+                    cache_heartbeat_interval: Set(cache_heartbeat_interval),
+                    cache_heartbeat_minimal_context: Set(cache_heartbeat_minimal_context),
+                    context_size: if cache_namespace_changed {
+                        Set(0)
+                    } else {
+                        NotSet
+                    },
+                    last_inference_request_time: if cache_namespace_changed {
+                        Set(None)
+                    } else {
+                        NotSet
+                    },
+                    last_cache_heartbeat_time: if cache_namespace_changed {
+                        Set(None)
+                    } else {
+                        NotSet
+                    },
                     key_ref: match &key_ref {
                         Some(key_ref) => Set(key_ref.clone()),
                         None => NotSet,
@@ -574,6 +614,62 @@ impl System {
         if let Some(key_ref) = obsolete_key_ref {
             secret_store::delete(&key_ref).await?;
         }
+        Ok(model.into())
+    }
+
+    /// 设置缓存保活的绝对截止时间，或通过 None 关闭缓存保活
+    ///
+    /// 该操作不改变 Actor 状态，也不要求 Actor 离线；归档 Agent 保持只读。
+    pub async fn toggle_cache_heartbeat(
+        &self,
+        agent_id: &str,
+        max_cache_heartbeat_time: Option<i64>,
+    ) -> Result<AgentSanitized, ToggleCacheHeartbeatError> {
+        let _locks = self
+            .locks
+            .acquire_locks([
+                SystemLockRequest::AgentTransaction {
+                    agent_id: agent_id.to_owned(),
+                },
+                SystemLockRequest::ServerEventHub,
+            ])
+            .await;
+        let agent_id = agent_id.to_owned();
+        let model = self
+            .persistence
+            .transaction(async |transaction| {
+                let model = entity::agent::Entity::find_by_id(agent_id.as_str())
+                    .one(transaction)
+                    .await?
+                    .ok_or_else(|| ToggleCacheHeartbeatError::AgentNotFound {
+                        agent_id: agent_id.clone(),
+                    })?;
+                if model.archived {
+                    return Err(ToggleCacheHeartbeatError::AgentArchived {
+                        agent_id: agent_id.clone(),
+                    });
+                }
+
+                entity::agent::ActiveModel {
+                    id: Set(model.id),
+                    max_cache_heartbeat_time: Set(max_cache_heartbeat_time),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await
+                .map_err(ToggleCacheHeartbeatError::FailToAccessDatabase)
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    ToggleCacheHeartbeatError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })?;
+
+        self.server_event_hub.publish(ServerEvent::AgentUpdate {
+            agent: model.clone().into(),
+        });
         Ok(model.into())
     }
 }
@@ -636,6 +732,10 @@ pub enum DeleteAgentError {
 pub enum ConfigAgentError {
     #[error("network timeouts must not be zero")]
     InvalidNetworkTimeout,
+    #[error("cache heartbeat interval must not be negative")]
+    InvalidCacheHeartbeatInterval,
+    #[error("cache heartbeat minimal context must not be negative")]
+    InvalidCacheHeartbeatMinimalContext,
     #[error("key must not be empty")]
     EmptyKey,
     #[error("key must be a valid HTTP header value")]
@@ -658,6 +758,16 @@ pub enum ConfigAgentError {
     FailToDeleteKey(#[from] secret_store::DeleteError),
 }
 
+#[derive(Error, Debug)]
+pub enum ToggleCacheHeartbeatError {
+    #[error("agent {agent_id} does not exist")]
+    AgentNotFound { agent_id: String },
+    #[error("agent {agent_id} is archived")]
+    AgentArchived { agent_id: String },
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
+}
+
 #[cfg(test)]
 mod tests {
     use sea_orm::{
@@ -668,7 +778,7 @@ mod tests {
 
     use super::{
         ArchiveAgentError, ConfigAgentError, ConfigAgentParameter, CreateAgentError,
-        DeleteAgentError, UnarchiveAgentError,
+        DeleteAgentError, ToggleCacheHeartbeatError, UnarchiveAgentError,
     };
     use crate::{
         service::{
@@ -706,6 +816,8 @@ mod tests {
             network_error_retry: 1,
             server_error_retry: 2,
             malformed_output_retry: 3,
+            cache_heartbeat_interval: 10,
+            cache_heartbeat_minimal_context: 100,
         }
     }
 
@@ -736,6 +848,12 @@ mod tests {
                     network_error_retry: Set(0),
                     server_error_retry: Set(0),
                     malformed_output_retry: Set(0),
+                    context_size: Set(0),
+                    cache_heartbeat_interval: Set(0),
+                    cache_heartbeat_minimal_context: Set(0),
+                    last_inference_request_time: Set(None),
+                    last_cache_heartbeat_time: Set(None),
+                    max_cache_heartbeat_time: Set(None),
                     key_ref: Set("shared key".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),
@@ -772,6 +890,8 @@ mod tests {
                     network_error_retry: Set(1),
                     server_error_retry: Set(2),
                     malformed_output_retry: Set(3),
+                    cache_heartbeat_interval: Set(5),
+                    cache_heartbeat_minimal_context: Set(100),
                     key_ref: Set("shared key".to_owned()),
                 }
                 .insert(transaction)
@@ -816,6 +936,12 @@ mod tests {
         assert_eq!(created.network_error_retry, 1);
         assert_eq!(created.server_error_retry, 2);
         assert_eq!(created.malformed_output_retry, 3);
+        assert_eq!(created.cache_heartbeat_interval, 5);
+        assert_eq!(created.cache_heartbeat_minimal_context, 100);
+        assert_eq!(created.context_size, 0);
+        assert_eq!(created.max_cache_heartbeat_time, None);
+        assert_eq!(created.last_inference_request_time, None);
+        assert_eq!(created.last_cache_heartbeat_time, None);
         assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
     }
 
@@ -838,6 +964,18 @@ mod tests {
                 Err(ConfigAgentError::InvalidNetworkTimeout)
             ));
         }
+        let mut invalid_heartbeat = config_parameter(None);
+        invalid_heartbeat.cache_heartbeat_interval = -1;
+        assert!(matches!(
+            system.config_agent("missing", invalid_heartbeat).await,
+            Err(ConfigAgentError::InvalidCacheHeartbeatInterval)
+        ));
+        let mut invalid_heartbeat = config_parameter(None);
+        invalid_heartbeat.cache_heartbeat_minimal_context = -1;
+        assert!(matches!(
+            system.config_agent("missing", invalid_heartbeat).await,
+            Err(ConfigAgentError::InvalidCacheHeartbeatMinimalContext)
+        ));
         assert!(matches!(
             system
                 .config_agent("missing", config_parameter(Some("")))
@@ -863,6 +1001,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let system = System::new(&database_url(&directory)).await.unwrap();
         insert_agent(&system, "offline", false, AgentActorState::NoActor, false).await;
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set("offline".to_owned()),
+                    context_size: Set(42),
+                    last_inference_request_time: Set(Some(10)),
+                    last_cache_heartbeat_time: Set(Some(20)),
+                    max_cache_heartbeat_time: Set(Some(123_456)),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await
+            })
+            .await
+            .unwrap();
         let mut events = system.server_event_hub().subscribe();
 
         let configured = system
@@ -876,6 +1030,12 @@ mod tests {
         assert_eq!(configured.network_error_retry, 1);
         assert_eq!(configured.server_error_retry, 2);
         assert_eq!(configured.malformed_output_retry, 3);
+        assert_eq!(configured.cache_heartbeat_interval, 10);
+        assert_eq!(configured.cache_heartbeat_minimal_context, 100);
+        assert_eq!(configured.max_cache_heartbeat_time, Some(123_456));
+        assert_eq!(configured.context_size, 0);
+        assert_eq!(configured.last_inference_request_time, None);
+        assert_eq!(configured.last_cache_heartbeat_time, None);
         assert_eq!(
             configured.network_parameter.non_streaming_response_timeout,
             5000
@@ -918,6 +1078,43 @@ mod tests {
         let running = stored_agent(&system, "running").await;
         assert_eq!(running.provider_id, "unused");
         assert_eq!(running.key_ref, "shared key");
+    }
+
+    #[tokio::test]
+    async fn toggle_cache_heartbeat_updates_online_agent_and_publishes_event() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_agent(&system, "running", true, AgentActorState::Running, false).await;
+        insert_agent(&system, "archived", false, AgentActorState::NoActor, true).await;
+        let mut events = system.server_event_hub().subscribe();
+
+        let enabled = system
+            .toggle_cache_heartbeat("running", Some(2_000_000_000_000))
+            .await
+            .unwrap();
+        assert_eq!(enabled.max_cache_heartbeat_time, Some(2_000_000_000_000));
+        assert!(enabled.actor_running);
+        assert_eq!(enabled.actor_state, AgentActorState::Running);
+        assert!(matches!(
+            events.try_recv(),
+            Ok(ServerEvent::AgentUpdate { agent })
+                if agent.id == "running"
+                    && agent.max_cache_heartbeat_time == Some(2_000_000_000_000)
+        ));
+
+        let disabled = system
+            .toggle_cache_heartbeat("running", None)
+            .await
+            .unwrap();
+        assert_eq!(disabled.max_cache_heartbeat_time, None);
+        assert!(matches!(
+            system.toggle_cache_heartbeat("missing", None).await,
+            Err(ToggleCacheHeartbeatError::AgentNotFound { .. })
+        ));
+        assert!(matches!(
+            system.toggle_cache_heartbeat("archived", None).await,
+            Err(ToggleCacheHeartbeatError::AgentArchived { .. })
+        ));
     }
 
     #[tokio::test]

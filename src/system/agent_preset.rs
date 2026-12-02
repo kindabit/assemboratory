@@ -37,6 +37,10 @@ pub struct UpsertAgentPresetParameter {
     pub server_error_retry: i64,
     /// 模型输出异常时的重试次数，0 表示不重试，负数表示无限重试。
     pub malformed_output_retry: i64,
+    /// 缓存保活间隔，单位为分钟；0 表示关闭。
+    pub cache_heartbeat_interval: i64,
+    /// 触发缓存保活的最小上下文 token 数。
+    pub cache_heartbeat_minimal_context: i64,
 }
 
 impl System {
@@ -57,6 +61,12 @@ impl System {
         }
         if !parameter.network_parameter.validate() {
             return Err(UpsertAgentPresetError::InvalidNetworkTimeout);
+        }
+        if parameter.cache_heartbeat_interval < 0 {
+            return Err(UpsertAgentPresetError::InvalidCacheHeartbeatInterval);
+        }
+        if parameter.cache_heartbeat_minimal_context < 0 {
+            return Err(UpsertAgentPresetError::InvalidCacheHeartbeatMinimalContext);
         }
         if let Some(key) = parameter.key.as_deref() {
             if key.is_empty() {
@@ -87,6 +97,8 @@ impl System {
             network_error_retry,
             server_error_retry,
             malformed_output_retry,
+            cache_heartbeat_interval,
+            cache_heartbeat_minimal_context,
         } = parameter;
         let name = name.trim().to_owned();
         let name_for_query = name.clone();
@@ -108,6 +120,8 @@ impl System {
             network_error_retry: Set(network_error_retry),
             server_error_retry: Set(server_error_retry),
             malformed_output_retry: Set(malformed_output_retry),
+            cache_heartbeat_interval: Set(cache_heartbeat_interval),
+            cache_heartbeat_minimal_context: Set(cache_heartbeat_minimal_context),
             key_ref: match &key_ref {
                 Some(key_ref) => Set(key_ref.clone()),
                 None => NotSet,
@@ -265,6 +279,10 @@ pub enum UpsertAgentPresetError {
     EmptyName,
     #[error("network timeouts must not be zero")]
     InvalidNetworkTimeout,
+    #[error("cache heartbeat interval must not be negative")]
+    InvalidCacheHeartbeatInterval,
+    #[error("cache heartbeat minimal context must not be negative")]
+    InvalidCacheHeartbeatMinimalContext,
     #[error("key must not be empty")]
     EmptyKey,
     #[error("key must be a valid HTTP header value")]
@@ -342,6 +360,8 @@ mod tests {
             network_error_retry: 3,
             server_error_retry: 2,
             malformed_output_retry: 1,
+            cache_heartbeat_interval: 10,
+            cache_heartbeat_minimal_context: 100,
         }
     }
 
@@ -365,6 +385,8 @@ mod tests {
                     network_error_retry: Set(0),
                     server_error_retry: Set(0),
                     malformed_output_retry: Set(0),
+                    cache_heartbeat_interval: Set(0),
+                    cache_heartbeat_minimal_context: Set(0),
                     key_ref: Set(key_ref.to_owned()),
                 }
                 .insert(transaction)
@@ -389,6 +411,8 @@ mod tests {
         assert_eq!(updated.network_error_retry, 3);
         assert_eq!(updated.server_error_retry, 2);
         assert_eq!(updated.malformed_output_retry, 1);
+        assert_eq!(updated.cache_heartbeat_interval, 10);
+        assert_eq!(updated.cache_heartbeat_minimal_context, 100);
         let stored = system
             .persistence()
             .transaction(async |transaction| {
@@ -411,6 +435,18 @@ mod tests {
         assert!(matches!(
             system.upsert_agent_preset(zero_timeout).await,
             Err(UpsertAgentPresetError::InvalidNetworkTimeout)
+        ));
+        let mut invalid_heartbeat = parameter("preset", None);
+        invalid_heartbeat.cache_heartbeat_interval = -1;
+        assert!(matches!(
+            system.upsert_agent_preset(invalid_heartbeat).await,
+            Err(UpsertAgentPresetError::InvalidCacheHeartbeatInterval)
+        ));
+        let mut invalid_heartbeat = parameter("preset", None);
+        invalid_heartbeat.cache_heartbeat_minimal_context = -1;
+        assert!(matches!(
+            system.upsert_agent_preset(invalid_heartbeat).await,
+            Err(UpsertAgentPresetError::InvalidCacheHeartbeatMinimalContext)
         ));
         assert!(matches!(
             system

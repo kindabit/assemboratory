@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Map, Value, json};
 
@@ -23,8 +21,9 @@ pub(super) fn build_request_body(
     messages: Vec<AbstractMessage>,
     streaming: bool,
     preset: Preset,
+    max_tokens: Option<u32>,
 ) -> Result<Value, CreateStreamRequestError> {
-    validate_message_sequence(&messages)?;
+    crate::service::provider::validate_message_sequence(&messages)?;
 
     let mut request_messages = Vec::new();
     let mut assistant_message: Option<Map<String, Value>> = None;
@@ -96,6 +95,9 @@ pub(super) fn build_request_body(
     body.insert("model".to_string(), json!(model.id()));
     body.insert("messages".to_string(), Value::Array(request_messages));
     body.insert("stream".to_string(), Value::Bool(streaming));
+    if let Some(max_tokens) = max_tokens {
+        body.insert("max_tokens".to_string(), json!(max_tokens));
+    }
 
     if streaming {
         body.insert(
@@ -122,93 +124,6 @@ pub(super) fn build_request_body(
 
     apply_preset(&mut body, model, preset)?;
     Ok(Value::Object(body))
-}
-
-/// 校验抽象消息是否构成可发给模型的完整对话轮次
-///
-/// 忽略尾部 System 后必须以 User 或 ToolResult 结束，每个 ToolCall 必须
-/// 按声明顺序得到紧邻的 ToolResult，且结果发送期间不能插入 assistant 内容或新调用
-fn validate_message_sequence(messages: &[AbstractMessage]) -> Result<(), CreateStreamRequestError> {
-    if !matches!(
-        messages
-            .iter()
-            .rev()
-            .find(|message| !matches!(message, AbstractMessage::System(_))),
-        Some(AbstractMessage::User(_) | AbstractMessage::ToolResult(_))
-    ) {
-        return Err(invalid_message_sequence(
-            "messages must contain a non-system message and end with User or ToolResult when System messages are ignored",
-        ));
-    }
-
-    let mut pending_tool_calls = VecDeque::new();
-    let mut receiving_tool_results = false;
-
-    for (index, message) in messages.iter().enumerate() {
-        match message {
-            AbstractMessage::System(_) => {
-                if !pending_tool_calls.is_empty() {
-                    return Err(invalid_message_sequence(format!(
-                        "System at index {index} cannot separate ToolCall messages from their ToolResult messages"
-                    )));
-                }
-            }
-            AbstractMessage::User(_) => {
-                if !pending_tool_calls.is_empty() {
-                    return Err(invalid_message_sequence(format!(
-                        "User at index {index} arrives before all ToolCall messages have matching ToolResult messages"
-                    )));
-                }
-            }
-            AbstractMessage::Cot(_) | AbstractMessage::Output(_) => {
-                if receiving_tool_results && !pending_tool_calls.is_empty() {
-                    return Err(invalid_message_sequence(format!(
-                        "assistant content at index {index} cannot interrupt ToolResult messages"
-                    )));
-                }
-            }
-            AbstractMessage::ToolCall(AbstractToolCallMessage { id, .. }) => {
-                if receiving_tool_results && !pending_tool_calls.is_empty() {
-                    return Err(invalid_message_sequence(format!(
-                        "ToolCall at index {index} cannot be added while an earlier group is receiving ToolResult messages"
-                    )));
-                }
-
-                receiving_tool_results = false;
-                pending_tool_calls.push_back((index, id.as_str()));
-            }
-            AbstractMessage::ToolResult(AbstractToolResultMessage { id, .. }) => {
-                let Some((call_index, expected_id)) = pending_tool_calls.front().copied() else {
-                    return Err(invalid_message_sequence(format!(
-                        "ToolResult at index {index} has no pending ToolCall"
-                    )));
-                };
-
-                if id != expected_id {
-                    return Err(invalid_message_sequence(format!(
-                        "ToolResult at index {index} has ID {id:?}, but ToolCall at index {call_index} expects {expected_id:?}"
-                    )));
-                }
-
-                pending_tool_calls.pop_front();
-                receiving_tool_results = true;
-            }
-        }
-    }
-
-    if let Some((index, id)) = pending_tool_calls.front() {
-        return Err(invalid_message_sequence(format!(
-            "ToolCall at index {index} with ID {id:?} has no matching ToolResult"
-        )));
-    }
-
-    Ok(())
-}
-
-fn invalid_message_sequence(reason: impl Into<String>) -> CreateStreamRequestError {
-    CreateStreamRequestError::InvalidMessageSequence {
-        reason: reason.into(),
-    }
 }
 
 /// 将尚未写出的 assistant 聚合消息追加到请求消息列表
@@ -316,4 +231,30 @@ fn apply_preset(
 
     body.insert("reasoning_effort".to_string(), json!(reasoning_effort));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::AbstractUserMessage;
+
+    #[test]
+    fn max_tokens_is_limited_to_auxiliary_requests() {
+        let providers = crate::service::provider_store::create_provider_store();
+        let model = &providers.providers()[0].models()[0];
+        let tools = crate::service::tool_store::create_tool_store();
+        let messages = || {
+            vec![AbstractMessage::User(AbstractUserMessage {
+                text: "hello".to_owned(),
+                media_list: Vec::new(),
+            })]
+        };
+
+        let normal =
+            build_request_body(model, &tools, messages(), true, Preset::Off, None).unwrap();
+        assert!(normal.get("max_tokens").is_none());
+        let heartbeat =
+            build_request_body(model, &tools, messages(), true, Preset::Off, Some(1)).unwrap();
+        assert_eq!(heartbeat["max_tokens"], 1);
+    }
 }
