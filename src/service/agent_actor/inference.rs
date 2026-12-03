@@ -21,7 +21,7 @@ use super::{
         receive_latest_command, take_latest_command,
     },
     error::{ActorFatalError, flatten_transaction},
-    message::{message_to_vo, move_inbox_if_user_exists},
+    message::{InboxMovePolicy, message_to_vo, move_inbox_if_trigger_exists},
     state::{AgentActorState, set_actor_state},
 };
 
@@ -282,13 +282,14 @@ pub(super) async fn run_inference_with_command_check(
     system: &System,
     agent_id: &str,
     command_queue: &AgentCommandQueue,
+    inbox_move_policy: InboxMovePolicy,
 ) -> Result<Result<AgentActorState, String>, ActorFatalError> {
     let state = apply_running_command(system, agent_id, command_queue).await?;
     if state != AgentActorState::Running {
         return Ok(Ok(state));
     }
-    // 每次真正发起推理前都合并等待中的 System/User。
-    move_inbox_if_user_exists(system, agent_id).await?;
+    // 普通推理入口合并全部可触发消息；ToolResult 后只允许插队消息提前触发搬运。
+    move_inbox_if_trigger_exists(system, agent_id, inbox_move_policy).await?;
     run_inference(system, agent_id, command_queue).await
 }
 
@@ -681,6 +682,7 @@ async fn persist_model_output(
                     let message = entity::agent_message::ActiveModel {
                         id: NotSet,
                         agent_id: Set(agent_id_for_transaction.clone()),
+                        can_trigger_request: Set(false),
                         message_type: Set(message_type.to_string()),
                         text: Set(text),
                         tool_call_id: Set(tool_call_id),

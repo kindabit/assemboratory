@@ -14,13 +14,22 @@ use crate::{
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
-    types::{AbstractMessageType, AbstractUserMessage},
+    types::{AbstractMedia, AbstractMessageType, AbstractSystemMessage, AbstractUserMessage},
 };
 
 const MAX_VIDEO_MEDIA_SIZE: u64 = 100 * 1024 * 1024;
 const MAX_OTHER_MEDIA_SIZE: u64 = 10 * 1024 * 1024;
 const MAX_TOTAL_MEDIA_SIZE: u64 = 250 * 1024 * 1024;
 const MAX_PREVIEW_SIZE: u64 = 512 * 1024;
+
+struct IncomingMessage {
+    message_type: AbstractMessageType,
+    text: String,
+    media_list: Vec<AbstractMedia>,
+    previews: Vec<Option<Vec<u8>>>,
+    async_tool_execution_id: Option<String>,
+    cut_in: bool,
+}
 
 fn validate_media_size(index: usize, size: u64, is_video: bool) -> Result<(), MessageAgentError> {
     let limit = if is_video {
@@ -60,21 +69,22 @@ fn is_webp_preview(preview: &[u8]) -> bool {
 }
 
 fn validate_message(
-    user_message: &AbstractUserMessage,
+    text: &str,
+    media_list: &[AbstractMedia],
     previews: &[Option<Vec<u8>>],
 ) -> Result<(), MessageAgentError> {
-    if user_message.text.is_empty() {
+    if text.is_empty() {
         return Err(MessageAgentError::EmptyText);
     }
-    if previews.len() != user_message.media_list.len() {
+    if previews.len() != media_list.len() {
         return Err(MessageAgentError::PreviewCountMismatch {
-            expected: user_message.media_list.len(),
+            expected: media_list.len(),
             actual: previews.len(),
         });
     }
 
     let mut total_media_size = 0_u64;
-    for (index, media) in user_message.media_list.iter().enumerate() {
+    for (index, media) in media_list.iter().enumerate() {
         let parsed_mime =
             media
                 .mime
@@ -105,50 +115,74 @@ fn validate_message(
 }
 
 impl System {
+    /// 发送用户消息，用户消息的 can_trigger_request 为 true ，默认 cut_in 为 false ，其中 cut_in 可以通过 user_message_cut_in 修改
     pub async fn message_agent(
         &self,
         agent_id: &str,
         user_message: AbstractUserMessage,
         previews: Vec<Option<Vec<u8>>>,
     ) -> Result<(), MessageAgentError> {
-        self.message_agent_internal(agent_id, user_message, previews, None)
-            .await
+        let AbstractUserMessage { text, media_list } = user_message;
+        self.message_agent_internal(
+            agent_id,
+            IncomingMessage {
+                message_type: AbstractMessageType::User,
+                text,
+                media_list,
+                previews,
+                async_tool_execution_id: None,
+                cut_in: false,
+            },
+        )
+        .await
     }
 
+    /// 发送异步工具执行结果，以 System 消息的形式发送， can_trigger_request 为 true ， cut_in 为 true
     pub async fn deliver_async_tool_result(
         &self,
         agent_id: &str,
-        user_message: AbstractUserMessage,
+        system_message: AbstractSystemMessage,
         previews: Vec<Option<Vec<u8>>>,
         async_tool_execution_id: String,
     ) -> Result<(), MessageAgentError> {
         self.message_agent_internal(
             agent_id,
-            user_message,
-            previews,
-            Some(async_tool_execution_id),
+            IncomingMessage {
+                message_type: AbstractMessageType::System,
+                text: system_message.text,
+                media_list: Vec::new(),
+                previews,
+                async_tool_execution_id: Some(async_tool_execution_id),
+                cut_in: true,
+            },
         )
         .await
     }
 
-    /// 向指定 Agent 发送消息，兼顾异步工具调用结果的投递
+    /// 向指定 Agent 的 inbox 写入 User 或 System 消息，兼顾异步工具调用结果的投递。
     ///
     /// 首先校验消息文本不为空、媒体 MIME 合法并且不能有空媒体文件。
     /// 单个媒体文件，若是视频不得超过 100MB ，其它类型的媒体文件单个不得超过 10MB ，所有媒体文件大小之和不得超过 250MB 。
     /// 预览图若存在，必须为具有 RIFF/WebP 文件头的 WebP 图片，且单张不得超过 512KB 。
     /// 上述大小均按 1024 进制计算。
-    /// 随后若指定 Agent 存在且不处于归档状态，则向指定 Agent 的 inbox 插入一条用户消息。
+    /// 随后若指定 Agent 存在且不处于归档状态，则写入 inbox；两条入口产生的消息均可触发推理。
     /// 然后，若该 Agent 的 Actor 离线，则尝试启动该 Agent 的 Actor ，同一时刻一个 Agent 只能有一个在线的 Actor 。
     ///
-    /// `previews` 必须与 `user_message.media_list` 等长并按位置对应，`None` 表示对应媒体没有预览。
+    /// `previews` 必须与 `media_list` 等长并按位置对应，`None` 表示对应媒体没有预览。
     async fn message_agent_internal(
         &self,
         agent_id: &str,
-        user_message: AbstractUserMessage,
-        previews: Vec<Option<Vec<u8>>>,
-        async_tool_execution_id: Option<String>,
+        message: IncomingMessage,
     ) -> Result<(), MessageAgentError> {
-        validate_message(&user_message, &previews)?;
+        let IncomingMessage {
+            message_type,
+            text,
+            media_list,
+            previews,
+            async_tool_execution_id,
+            cut_in,
+        } = message;
+        validate_message(&text, &media_list, &previews)?;
 
         // Agent 锁串行化 inbox 写入和 actor_running 抢占；事件锁保证事件顺序与事务提交顺序一致。
         let _locks = self
@@ -166,7 +200,6 @@ impl System {
 
         let agent_id = agent_id.to_owned();
         let agent_id_for_transaction = agent_id.clone();
-        let AbstractUserMessage { text, media_list } = user_message;
         let created_at = chrono::Utc::now().timestamp_millis();
 
         let (inbox, media_list, agent) = self
@@ -217,7 +250,9 @@ impl System {
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set(agent_id_for_transaction.clone()),
-                    message_type: Set(AbstractMessageType::User.to_string()),
+                    can_trigger_request: Set(true),
+                    cut_in: Set(cut_in),
+                    message_type: Set(message_type.to_string()),
                     text: Set(Some(text)),
                     async_tool_execution_id: Set(async_tool_execution_id),
                     created_at: Set(created_at),
@@ -291,7 +326,9 @@ impl System {
                         inbox: InboxVO {
                             id: inbox.id,
                             agent_id: inbox.agent_id,
-                            message_type: AbstractMessageType::User,
+                            can_trigger_request: inbox.can_trigger_request,
+                            cut_in: inbox.cut_in,
+                            message_type,
                             text: inbox.text,
                             async_tool_execution_id: inbox.async_tool_execution_id,
                             created_at: inbox.created_at,
@@ -335,6 +372,37 @@ impl System {
         publish_result?;
         Ok(())
     }
+
+    /// 将仍在 inbox 中的用户消息标记为插队；重复调用是幂等的。
+    ///
+    /// 该操作不会唤醒 Paused/Stopped Actor，也不会把已经搬入历史的消息重新取出。
+    pub async fn user_message_cut_in(&self, inbox_id: i64) -> Result<(), UserMessageCutInError> {
+        self.persistence
+            .transaction(async |transaction| {
+                let inbox = entity::agent_inbox::Entity::find_by_id(inbox_id)
+                    .one(transaction)
+                    .await?
+                    .ok_or(UserMessageCutInError::InboxNotFound { inbox_id })?;
+                if inbox.message_type != AbstractMessageType::User.to_string() {
+                    return Err(UserMessageCutInError::NotUserMessage { inbox_id });
+                }
+                entity::agent_inbox::ActiveModel {
+                    id: Set(inbox.id),
+                    cut_in: Set(true),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    UserMessageCutInError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })
+    }
 }
 
 #[derive(Error, Debug)]
@@ -373,14 +441,28 @@ pub enum MessageAgentError {
     FailToSpawnAgentActor(#[from] SpawnAgentActorError),
 }
 
+#[derive(Error, Debug)]
+pub enum UserMessageCutInError {
+    #[error("inbox message {inbox_id} does not exist")]
+    InboxNotFound { inbox_id: i64 },
+    #[error("inbox message {inbox_id} is not a user message")]
+    NotUserMessage { inbox_id: i64 },
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
+}
+
 #[cfg(test)]
 mod tests {
-    use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait, QueryOrder};
+    use sea_orm::{
+        ActiveModelTrait,
+        ActiveValue::{NotSet, Set},
+        EntityTrait, QueryOrder,
+    };
 
     use super::{
         MAX_OTHER_MEDIA_SIZE, MAX_PREVIEW_SIZE, MAX_TOTAL_MEDIA_SIZE, MAX_VIDEO_MEDIA_SIZE,
-        MessageAgentError, is_webp_preview, validate_media_size, validate_preview_size,
-        validate_total_media_size,
+        MessageAgentError, UserMessageCutInError, is_webp_preview, validate_media_size,
+        validate_preview_size, validate_total_media_size,
     };
     use crate::{
         service::{
@@ -390,7 +472,7 @@ mod tests {
             provider_store::types::{Format, Preset},
         },
         system::System,
-        types::{AbstractMedia, AbstractUserMessage},
+        types::{AbstractMedia, AbstractMessageType, AbstractSystemMessage, AbstractUserMessage},
     };
 
     async fn system_with_running_agent() -> (tempfile::TempDir, System) {
@@ -522,6 +604,162 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![true, false]
         );
+        assert_eq!(inbox.message_type, AbstractMessageType::User);
+        assert!(inbox.can_trigger_request);
+        assert!(!inbox.cut_in);
+    }
+
+    #[tokio::test]
+    async fn user_message_cut_in_is_opt_in_idempotent_and_type_checked() {
+        let (_directory, system) = system_with_running_agent().await;
+        system
+            .message_agent(
+                "agent",
+                AbstractUserMessage {
+                    text: "queued".to_owned(),
+                    media_list: Vec::new(),
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let inbox = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox::Entity::find().one(transaction).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(inbox.can_trigger_request);
+        assert!(!inbox.cut_in);
+
+        system.user_message_cut_in(inbox.id).await.unwrap();
+        system.user_message_cut_in(inbox.id).await.unwrap();
+        let inbox = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox::Entity::find_by_id(inbox.id)
+                    .one(transaction)
+                    .await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(inbox.cut_in);
+
+        let system_inbox = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set("agent".to_owned()),
+                    can_trigger_request: Set(false),
+                    cut_in: Set(false),
+                    message_type: Set(AbstractMessageType::System.to_string()),
+                    text: Set(Some("passive".to_owned())),
+                    async_tool_execution_id: Set(None),
+                    created_at: Set(1),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            system.user_message_cut_in(system_inbox.id).await,
+            Err(UserMessageCutInError::NotUserMessage { inbox_id })
+                if inbox_id == system_inbox.id
+        ));
+        assert!(matches!(
+            system.user_message_cut_in(i64::MAX).await,
+            Err(UserMessageCutInError::InboxNotFound { inbox_id }) if inbox_id == i64::MAX
+        ));
+    }
+
+    #[tokio::test]
+    async fn async_tool_result_is_a_triggering_cut_in_text_only_system() {
+        let (_directory, system) = system_with_running_agent().await;
+        let mut events = system.agent_event_hub().subscribe("agent").await.unwrap();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                let call = entity::agent_message::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set("agent".to_owned()),
+                    can_trigger_request: Set(false),
+                    message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                    text: Set(None),
+                    tool_call_id: Set(Some("call".to_owned())),
+                    tool_name: Set(Some("tool".to_owned())),
+                    tool_arguments: Set(Some("{}".to_owned())),
+                    async_tool_execution_id: Set(None),
+                    created_at: Set(0),
+                }
+                .insert(transaction)
+                .await?;
+                entity::tool_execution::ActiveModel {
+                    id: Set("tool-execution".to_owned()),
+                    message_id: Set(call.id),
+                    agent_id: Set("agent".to_owned()),
+                    started_at: Set(0),
+                }
+                .insert(transaction)
+                .await?;
+                entity::async_tool_execution::ActiveModel {
+                    id: Set("async-execution".to_owned()),
+                    tool_execution_id: Set("tool-execution".to_owned()),
+                    agent_id: Set("agent".to_owned()),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+
+        system
+            .deliver_async_tool_result(
+                "agent",
+                AbstractSystemMessage {
+                    text: "finished".to_owned(),
+                },
+                Vec::new(),
+                "async-execution".to_owned(),
+            )
+            .await
+            .unwrap();
+
+        let (inbox, media) = system
+            .persistence()
+            .transaction(async |transaction| {
+                let inbox = entity::agent_inbox::Entity::find()
+                    .one(transaction)
+                    .await?
+                    .unwrap();
+                let media = entity::agent_inbox_media::Entity::find()
+                    .all(transaction)
+                    .await?;
+                Ok::<_, sea_orm::DbErr>((inbox, media))
+            })
+            .await
+            .unwrap();
+        assert_eq!(inbox.message_type, AbstractMessageType::System.to_string());
+        assert!(inbox.can_trigger_request);
+        assert!(inbox.cut_in);
+        assert!(media.is_empty());
+
+        let AgentEvent::NewInbox { inbox } = events.try_recv().unwrap() else {
+            panic!("expected a new inbox event");
+        };
+        assert_eq!(inbox.message_type, AbstractMessageType::System);
+        assert!(inbox.can_trigger_request);
+        assert!(inbox.cut_in);
+        assert!(inbox.medias.is_empty());
+        assert!(matches!(
+            events.try_recv().unwrap(),
+            AgentEvent::AsyncToolExecFinished { async_tool_execution_id }
+                if async_tool_execution_id == "async-execution"
+        ));
     }
 
     #[tokio::test]

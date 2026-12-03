@@ -16,7 +16,7 @@ use super::{
     command::{actor_command_queue, apply_running_command, receive_latest_command},
     error::{ActorFatalError, flatten_transaction, panic_payload_to_string},
     inference::run_inference_with_command_check,
-    message::{load_message_models, message_type, move_inbox_if_user_exists},
+    message::{InboxMovePolicy, load_message_models, message_type, move_inbox_if_trigger_exists},
     state::{AgentActorState, load_actor_state, set_actor_state},
     tool::{execute_tool_call, next_tool_call},
 };
@@ -98,14 +98,18 @@ pub(super) async fn run_agent_actor(
         let last_message = messages
             .iter()
             .rev()
-            .find(|message| message_type(message) != Some(AbstractMessageType::System))
+            .find(|message| {
+                !(message_type(message) == Some(AbstractMessageType::System)
+                    && !message.can_trigger_request)
+            })
             .cloned();
 
         let Some(last_message) = last_message else {
-            if move_inbox_if_user_exists(&system, &agent_id).await? {
+            if move_inbox_if_trigger_exists(&system, &agent_id, InboxMovePolicy::AnyTrigger).await?
+            {
                 continue;
             }
-            if finish_actor_if_inbox_empty(&system, &agent_id).await? {
+            if finish_actor_if_inbox_has_no_trigger(&system, &agent_id).await? {
                 return Ok(());
             }
             continue;
@@ -121,8 +125,15 @@ pub(super) async fn run_agent_actor(
         };
 
         match last_message_type {
-            AbstractMessageType::User => {
-                match run_inference_with_command_check(&system, &agent_id, &command_queue).await? {
+            AbstractMessageType::System | AbstractMessageType::User => {
+                match run_inference_with_command_check(
+                    &system,
+                    &agent_id,
+                    &command_queue,
+                    InboxMovePolicy::AnyTrigger,
+                )
+                .await?
+                {
                     Ok(next_state) => actor_state = next_state,
                     Err(error) => return exit_actor_with_error(&system, &agent_id, error).await,
                 }
@@ -147,8 +158,13 @@ pub(super) async fn run_agent_actor(
                         }
                     }
                 } else {
-                    match run_inference_with_command_check(&system, &agent_id, &command_queue)
-                        .await?
+                    match run_inference_with_command_check(
+                        &system,
+                        &agent_id,
+                        &command_queue,
+                        InboxMovePolicy::CutInTrigger,
+                    )
+                    .await?
                     {
                         Ok(next_state) => actor_state = next_state,
                         Err(error) => {
@@ -158,10 +174,12 @@ pub(super) async fn run_agent_actor(
                 }
             }
             AbstractMessageType::Output => {
-                if move_inbox_if_user_exists(&system, &agent_id).await? {
+                if move_inbox_if_trigger_exists(&system, &agent_id, InboxMovePolicy::AnyTrigger)
+                    .await?
+                {
                     continue;
                 }
-                if finish_actor_if_inbox_empty(&system, &agent_id).await? {
+                if finish_actor_if_inbox_has_no_trigger(&system, &agent_id).await? {
                     return Ok(());
                 }
             }
@@ -173,11 +191,6 @@ pub(super) async fn run_agent_actor(
                 )
                 .await;
             }
-            AbstractMessageType::System => {
-                return Err(ActorFatalError::InvariantViolated(
-                    "unexpected trailing System message".to_owned(),
-                ));
-            }
         }
     }
 }
@@ -185,7 +198,7 @@ pub(super) async fn run_agent_actor(
 #[derive(Error, Debug)]
 pub enum SpawnAgentActorError {}
 
-async fn finish_actor_if_inbox_empty(
+pub(super) async fn finish_actor_if_inbox_has_no_trigger(
     system: &System,
     agent_id: &str,
 ) -> Result<bool, ActorFatalError> {
@@ -206,17 +219,14 @@ async fn finish_actor_if_inbox_empty(
         system
             .persistence()
             .transaction(async |transaction| {
-                let user_inbox = entity::agent_inbox::Entity::find()
+                let trigger_inbox = entity::agent_inbox::Entity::find()
                     .filter(
                         entity::agent_inbox::Column::AgentId.eq(agent_id_for_transaction.as_str()),
                     )
-                    .filter(
-                        entity::agent_inbox::Column::MessageType
-                            .eq(AbstractMessageType::User.to_string()),
-                    )
+                    .filter(entity::agent_inbox::Column::CanTriggerRequest.eq(true))
                     .one(transaction)
                     .await?;
-                if user_inbox.is_some() {
+                if trigger_inbox.is_some() {
                     return Ok(None);
                 }
 

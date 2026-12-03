@@ -56,6 +56,7 @@ pub(super) fn message_to_vo(
     MessageVO {
         id: message.id,
         agent_id: message.agent_id,
+        can_trigger_request: message.can_trigger_request,
         message_type,
         text: message.text,
         tool_call_id: message.tool_call_id,
@@ -77,9 +78,18 @@ pub(super) fn message_to_vo(
     }
 }
 
-pub(super) async fn move_inbox_if_user_exists(
+#[derive(Clone, Copy)]
+pub(super) enum InboxMovePolicy {
+    /// 任意可触发消息都能让整批 inbox 消息进入历史。
+    AnyTrigger,
+    /// 只有可触发且要求插队的消息才能让整批 inbox 消息进入历史。
+    CutInTrigger,
+}
+
+pub(super) async fn move_inbox_if_trigger_exists(
     system: &System,
     agent_id: &str,
+    policy: InboxMovePolicy,
 ) -> Result<bool, ActorFatalError> {
     let _locks = system
         .locks()
@@ -97,17 +107,20 @@ pub(super) async fn move_inbox_if_user_exists(
         system
             .persistence()
             .transaction(async |transaction| {
-                let mut inbox_messages = entity::agent_inbox::Entity::find()
+                let inbox_messages = entity::agent_inbox::Entity::find()
                     .filter(
                         entity::agent_inbox::Column::AgentId.eq(agent_id_for_transaction.as_str()),
                     )
                     .order_by_asc(entity::agent_inbox::Column::Id)
                     .all(transaction)
                     .await?;
-                if !inbox_messages
-                    .iter()
-                    .any(|inbox| inbox.message_type == AbstractMessageType::User.to_string())
-                {
+                if !inbox_messages.iter().any(|inbox| {
+                    inbox.can_trigger_request
+                        && match policy {
+                            InboxMovePolicy::AnyTrigger => true,
+                            InboxMovePolicy::CutInTrigger => inbox.cut_in,
+                        }
+                }) {
                     return Ok(None);
                 }
 
@@ -122,15 +135,6 @@ pub(super) async fn move_inbox_if_user_exists(
                         )));
                     }
                 }
-                // sort 是稳定排序，因此同类型消息仍按 inbox.id 保持原顺序。
-                inbox_messages.sort_by_key(|inbox| {
-                    if inbox.message_type == AbstractMessageType::System.to_string() {
-                        0
-                    } else {
-                        1
-                    }
-                });
-
                 let inbox_ids: Vec<_> = inbox_messages.iter().map(|inbox| inbox.id).collect();
                 let media_models = entity::agent_inbox_media::Entity::find()
                     .filter(entity::agent_inbox_media::Column::InboxId.is_in(inbox_ids.clone()))
@@ -153,6 +157,7 @@ pub(super) async fn move_inbox_if_user_exists(
                     let message = entity::agent_message::ActiveModel {
                         id: NotSet,
                         agent_id: Set(inbox.agent_id.clone()),
+                        can_trigger_request: Set(inbox.can_trigger_request),
                         message_type: Set(inbox.message_type.clone()),
                         text: Set(inbox.text.clone()),
                         tool_call_id: Set(None),

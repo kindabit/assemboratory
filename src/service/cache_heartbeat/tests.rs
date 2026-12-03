@@ -175,6 +175,8 @@ async fn heartbeat_claim_is_atomic_and_ignores_actor_state_and_inbox() {
             entity::agent_inbox::ActiveModel {
                 id: NotSet,
                 agent_id: Set("heartbeat-claim".to_owned()),
+                can_trigger_request: Set(true),
+                cut_in: Set(false),
                 message_type: Set(AbstractMessageType::User.to_string()),
                 text: Set(Some("pending user message".to_owned())),
                 async_tool_execution_id: Set(None),
@@ -185,6 +187,7 @@ async fn heartbeat_claim_is_atomic_and_ignores_actor_state_and_inbox() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("heartbeat-claim".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::Output.to_string()),
                 text: Set(Some("existing answer".to_owned())),
                 tool_call_id: Set(None),
@@ -437,6 +440,7 @@ async fn skipped_heartbeat_history_does_not_record_a_request_time() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("heartbeat-skip".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::Cot.to_string()),
                 text: Set(Some("invalid trailing reasoning".to_owned())),
                 tool_call_id: Set(None),

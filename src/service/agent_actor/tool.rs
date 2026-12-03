@@ -362,6 +362,7 @@ async fn persist_tool_result_inner(
                 let message = entity::agent_message::ActiveModel {
                     id: NotSet,
                     agent_id: Set(agent_id_for_transaction),
+                    can_trigger_request: Set(false),
                     message_type: Set(AbstractMessageType::ToolResult.to_string()),
                     text: Set(Some(result.text)),
                     tool_call_id: Set(Some(tool_call_id)),

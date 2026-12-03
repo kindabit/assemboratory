@@ -547,6 +547,8 @@ mod tests {
         Message {
             id,
             agent_id: "agent".to_owned(),
+            can_trigger_request: false,
+            cut_in: false,
             message_type: MessageType::Output,
             text: Some(text.to_owned()),
             tool_call_id: None,

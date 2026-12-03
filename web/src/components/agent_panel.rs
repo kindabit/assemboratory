@@ -869,11 +869,59 @@ fn MessageCard(message: Arc<Message>, inbox: bool) -> impl IntoView {
     };
     let tool_id = message.tool_call_id.clone();
     let time = format_time(message.created_at);
+    let has_cut_in = RwSignal::new(message.cut_in);
+    let cutting_in = RwSignal::new(false);
+    let cut_in_error = RwSignal::new(None::<String>);
+    let can_cut_in = inbox && message.message_type == MessageType::User;
+    let message_id = message.id;
+    let cut_in_button = can_cut_in.then(|| {
+        view! {
+            <button
+                type="button"
+                class="cut-in-button"
+                aria_label="将这条消息插队"
+                title="在当前工具轮次结束后优先处理"
+                hidden=move || has_cut_in.get()
+                disabled=move || cutting_in.get()
+                on:click=move |_| {
+                    if cutting_in.get_untracked() || has_cut_in.get_untracked() {
+                        return;
+                    }
+                    cutting_in.set(true);
+                    cut_in_error.set(None);
+                    spawn_local(async move {
+                        match api::user_message_cut_in(message_id).await {
+                            Ok(()) => has_cut_in.set(true),
+                            Err(error) => {
+                                cut_in_error.set(Some(format!("插队失败：{error}")));
+                            }
+                        }
+                        cutting_in.set(false);
+                    });
+                }
+            >{move || if cutting_in.get() { "插队中…" } else { "插队" }}</button>
+        }
+    });
+    let cut_in_error_view = can_cut_in.then(|| {
+        view! {
+            <div class="message-action-error" hidden=move || cut_in_error.get().is_none()>
+                {move || cut_in_error.get().unwrap_or_default()}
+            </div>
+        }
+    });
     let content = view! {
-        <div class="message-meta"><span>{label}</span><time>{time}</time>{inbox.then_some(view! { <em>"排队中"</em> })}</div>
+        <div class="message-meta">
+            <span>{label}</span>
+            {inbox.then_some(view! {
+                <em>{move || if has_cut_in.get() { "将插队" } else { "排队中" }}</em>
+            })}
+            {cut_in_button}
+            <time>{time}</time>
+        </div>
         {tool_id.map(|id| view! { <code class="tool-call-id">{id}</code> })}
         <div class="message-text">{text}</div>
         <MediaList medias=message.medias.clone() />
+        {cut_in_error_view}
     };
     if message.message_type == MessageType::Cot {
         view! { <details class=class><summary>"思考过程 · 点击展开"</summary>{content}</details> }

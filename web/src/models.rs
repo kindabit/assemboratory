@@ -189,6 +189,11 @@ pub struct AttachmentPreview {
 pub struct Message {
     pub id: i64,
     pub agent_id: String,
+    #[serde(default)]
+    pub can_trigger_request: bool,
+    /// 历史消息没有该字段；只有 inbox 中的消息使用它。
+    #[serde(default)]
+    pub cut_in: bool,
     pub message_type: MessageType,
     pub text: Option<String>,
     #[serde(default)]
@@ -349,6 +354,26 @@ mod tests {
             AgentEvent::ModelDelta {
                 delta: ModelDelta::Finish(FinishReason::Stop)
             }
+        ));
+
+        let event: AgentEvent = serde_json::from_value(json!({
+            "NewInbox": {
+                "inbox": {
+                    "id": 1,
+                    "agent_id": "agent",
+                    "can_trigger_request": true,
+                    "cut_in": true,
+                    "message_type": "User",
+                    "text": "queued",
+                    "created_at": 0
+                }
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            event,
+            AgentEvent::NewInbox { inbox }
+                if inbox.can_trigger_request && inbox.cut_in
         ));
     }
 

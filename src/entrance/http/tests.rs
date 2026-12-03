@@ -544,6 +544,32 @@ async fn every_system_interface_is_available_over_http() {
     assert_eq!(snapshot["inbox"][0]["medias"][1]["mime"], "image/gif");
     assert_eq!(snapshot["inbox"][0]["medias"][1]["size"], 2);
     assert_eq!(snapshot["inbox"][0]["medias"][1]["has_preview"], false);
+    assert_eq!(snapshot["inbox"][0]["can_trigger_request"], true);
+    assert_eq!(snapshot["inbox"][0]["cut_in"], false);
+
+    let inbox_id = snapshot["inbox"][0]["id"].as_i64().unwrap();
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/user-message-cut-in",
+            "user-message-cut-in-request",
+            json!({ "inbox_id": inbox_id }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "unexpected response: {body}"
+    );
+    let snapshot = successful_json(
+        &app,
+        "/agent/get-agent-snapshot",
+        Some(json!({ "agent_id": agent_id })),
+    )
+    .await;
+    assert_eq!(snapshot["inbox"][0]["cut_in"], true);
 
     let history = successful_json(
         &app,
@@ -674,6 +700,7 @@ async fn every_system_interface_is_available_over_http() {
         ("config-request", "config_agent"),
         ("toggle-heartbeat-request", "toggle_cache_heartbeat"),
         ("message-request", "message_agent"),
+        ("user-message-cut-in-request", "user_message_cut_in"),
         ("command-request", "command_agent"),
         ("cancel-async-tool-request", "cancel_async_tool"),
         ("archive-request", "archive_agent"),

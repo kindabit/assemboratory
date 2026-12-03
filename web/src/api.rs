@@ -328,6 +328,14 @@ pub async fn command_agent(agent_id: &str, command: AgentCommand) -> Result<(), 
     .await
 }
 
+pub async fn user_message_cut_in(inbox_id: i64) -> Result<(), ApiError> {
+    post_mutation_unit(
+        "/agent/user-message-cut-in",
+        &serde_json::json!({ "inbox_id": inbox_id }),
+    )
+    .await
+}
+
 pub async fn cancel_async_tool(
     agent_id: &str,
     async_tool_execution_id: &str,

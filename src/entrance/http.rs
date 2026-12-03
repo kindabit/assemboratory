@@ -8,6 +8,7 @@ mod listen_agent_event;
 mod listen_server_event;
 mod message_agent;
 mod provider;
+mod user_message_cut_in;
 
 #[cfg(test)]
 mod tests;
@@ -96,6 +97,10 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
         .route(
             "/agent/message-agent",
             post(message_agent::message_agent).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/agent/user-message-cut-in",
+            post(user_message_cut_in::user_message_cut_in),
         )
         .route("/agent/command-agent", post(command_agent::command_agent))
         .route(

@@ -323,6 +323,7 @@ fn stored_message(
     entity::agent_message::Model {
         id,
         agent_id: "agent".to_owned(),
+        can_trigger_request: false,
         message_type: message_type.to_string(),
         text: None,
         tool_call_id: Some(call_id.to_owned()),
@@ -365,6 +366,7 @@ async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("invalid-json".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("call-invalid-json".to_owned())),
@@ -468,6 +470,8 @@ async fn moves_an_inbox_batch_and_its_media_atomically() {
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("inbox".to_owned()),
+                    can_trigger_request: Set(message_type == AbstractMessageType::User),
+                    cut_in: Set(false),
                     message_type: Set(message_type.to_string()),
                     text: Set(Some(text.to_owned())),
                     async_tool_execution_id: Set(None),
@@ -497,7 +501,11 @@ async fn moves_an_inbox_batch_and_its_media_atomically() {
         })
         .unwrap();
 
-    assert!(move_inbox_if_user_exists(&system, "inbox").await.unwrap());
+    assert!(
+        move_inbox_if_trigger_exists(&system, "inbox", InboxMovePolicy::AnyTrigger)
+            .await
+            .unwrap()
+    );
     let messages = stored_messages(&system, "inbox").await;
     let summary: Vec<_> = messages
         .iter()
@@ -511,14 +519,16 @@ async fn moves_an_inbox_batch_and_its_media_atomically() {
     assert_eq!(
         summary,
         vec![
-            ("System".to_owned(), "system-1".to_owned()),
-            ("System".to_owned(), "system-2".to_owned()),
             ("User".to_owned(), "user-1".to_owned()),
+            ("System".to_owned(), "system-1".to_owned()),
             ("User".to_owned(), "user-2".to_owned()),
+            ("System".to_owned(), "system-2".to_owned()),
         ]
     );
+    assert!(messages[0].can_trigger_request);
+    assert!(!messages[1].can_trigger_request);
 
-    let user_message_id = messages[2].id;
+    let user_message_id = messages[0].id;
     let (remaining_inbox, media) = system
         .persistence()
         .transaction(async |transaction| {
@@ -541,6 +551,212 @@ async fn moves_an_inbox_batch_and_its_media_atomically() {
 }
 
 #[tokio::test]
+async fn cut_in_policy_ignores_regular_users_then_moves_the_whole_ordered_batch() {
+    let system = system_with_agent("cut-in-policy").await;
+    system
+        .message_agent(
+            "cut-in-policy",
+            AbstractUserMessage {
+                text: "regular".to_owned(),
+                media_list: Vec::new(),
+            },
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    let (regular, passive) = system
+        .persistence()
+        .transaction(async |transaction| {
+            let regular = entity::agent_inbox::Entity::find()
+                .one(transaction)
+                .await?
+                .unwrap();
+            let passive = entity::agent_inbox::ActiveModel {
+                id: NotSet,
+                agent_id: Set("cut-in-policy".to_owned()),
+                can_trigger_request: Set(false),
+                cut_in: Set(false),
+                message_type: Set(AbstractMessageType::System.to_string()),
+                text: Set(Some("passive".to_owned())),
+                async_tool_execution_id: Set(None),
+                created_at: Set(1),
+            }
+            .insert(transaction)
+            .await?;
+            Ok::<_, sea_orm::DbErr>((regular, passive))
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        !move_inbox_if_trigger_exists(&system, "cut-in-policy", InboxMovePolicy::CutInTrigger,)
+            .await
+            .unwrap()
+    );
+    system.user_message_cut_in(regular.id).await.unwrap();
+    assert!(
+        move_inbox_if_trigger_exists(&system, "cut-in-policy", InboxMovePolicy::CutInTrigger,)
+            .await
+            .unwrap()
+    );
+
+    let messages = stored_messages(&system, "cut-in-policy").await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].text.as_deref(), Some("regular"));
+    assert_eq!(messages[0].message_type, "User");
+    assert!(messages[0].can_trigger_request);
+    assert_eq!(messages[1].text.as_deref(), Some("passive"));
+    assert_eq!(messages[1].created_at, passive.created_at);
+    assert_eq!(messages[1].message_type, "System");
+    assert!(!messages[1].can_trigger_request);
+}
+
+#[tokio::test]
+async fn tool_result_waits_for_regular_user_but_admits_cut_in_user() {
+    for (agent_id, cut_in) in [("regular-after-tool", false), ("cut-in-after-tool", true)] {
+        let system = system_with_agent(agent_id).await;
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                for (message_type, call_id) in [
+                    (AbstractMessageType::ToolCall, "call"),
+                    (AbstractMessageType::ToolResult, "call"),
+                ] {
+                    entity::agent_message::ActiveModel {
+                        id: NotSet,
+                        agent_id: Set(agent_id.to_owned()),
+                        can_trigger_request: Set(false),
+                        message_type: Set(message_type.to_string()),
+                        text: Set(Some("result".to_owned())),
+                        tool_call_id: Set(Some(call_id.to_owned())),
+                        tool_name: Set((message_type == AbstractMessageType::ToolCall)
+                            .then_some("unused".to_owned())),
+                        tool_arguments: Set((message_type == AbstractMessageType::ToolCall)
+                            .then_some("{}".to_owned())),
+                        async_tool_execution_id: Set(None),
+                        created_at: Set(0),
+                    }
+                    .insert(transaction)
+                    .await?;
+                }
+                Ok::<_, sea_orm::DbErr>(())
+            })
+            .await
+            .unwrap();
+        system
+            .message_agent(
+                agent_id,
+                AbstractUserMessage {
+                    text: "queued".to_owned(),
+                    media_list: Vec::new(),
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let inbox_id = system
+            .persistence()
+            .transaction(async |transaction| {
+                Ok::<_, sea_orm::DbErr>(
+                    entity::agent_inbox::Entity::find()
+                        .one(transaction)
+                        .await?
+                        .unwrap()
+                        .id,
+                )
+            })
+            .await
+            .unwrap();
+        if cut_in {
+            system.user_message_cut_in(inbox_id).await.unwrap();
+        }
+
+        run_agent_actor(system.clone(), agent_id.to_owned())
+            .await
+            .unwrap();
+        let agent = stored_agent(&system, agent_id).await;
+        assert!(!agent.actor_running);
+        assert!(agent.error.unwrap().contains("unknown provider"));
+        let messages = stored_messages(&system, agent_id).await;
+        assert_eq!(messages.len(), if cut_in { 3 } else { 2 });
+        let remaining_inbox = system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox::Entity::find().all(transaction).await
+            })
+            .await
+            .unwrap();
+        assert_eq!(remaining_inbox.len(), if cut_in { 0 } else { 1 });
+        if cut_in {
+            assert_eq!(messages[2].message_type, "User");
+            assert!(messages[2].can_trigger_request);
+        }
+    }
+}
+
+#[tokio::test]
+async fn final_actor_check_uses_trigger_flag_instead_of_message_type() {
+    let triggering = system_with_agent("triggering-system").await;
+    triggering
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_inbox::ActiveModel {
+                id: NotSet,
+                agent_id: Set("triggering-system".to_owned()),
+                can_trigger_request: Set(true),
+                cut_in: Set(true),
+                message_type: Set(AbstractMessageType::System.to_string()),
+                text: Set(Some("finished".to_owned())),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(
+        !finish_actor_if_inbox_has_no_trigger(&triggering, "triggering-system")
+            .await
+            .unwrap()
+    );
+    assert!(
+        stored_agent(&triggering, "triggering-system")
+            .await
+            .actor_running
+    );
+
+    let passive = system_with_agent("passive-system").await;
+    passive
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_inbox::ActiveModel {
+                id: NotSet,
+                agent_id: Set("passive-system".to_owned()),
+                can_trigger_request: Set(false),
+                cut_in: Set(false),
+                message_type: Set(AbstractMessageType::System.to_string()),
+                text: Set(Some("passive".to_owned())),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    assert!(
+        finish_actor_if_inbox_has_no_trigger(&passive, "passive-system")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        stored_agent(&passive, "passive-system").await.actor_state,
+        AgentActorState::NoActor.to_string()
+    );
+}
+
+#[tokio::test]
 async fn claims_and_executes_a_tool_before_storing_its_result() {
     use std::io::Write as _;
 
@@ -557,6 +773,7 @@ async fn claims_and_executes_a_tool_before_storing_its_result() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("tool".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("call-1".to_owned())),
@@ -610,6 +827,7 @@ async fn async_shell_returns_receipt_then_delivers_final_result() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("async-tool".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("async-call".to_owned())),
@@ -680,6 +898,9 @@ async fn async_shell_returns_receipt_then_delivers_final_result() {
     })
     .await
     .unwrap();
+    assert_eq!(inbox.message_type, "System");
+    assert!(inbox.can_trigger_request);
+    assert!(inbox.cut_in);
     assert!(inbox.text.unwrap().contains("async-shell-result"));
 
     let mut started = false;
@@ -723,6 +944,7 @@ async fn async_shell_can_be_cancelled_by_user() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("cancel-async-tool".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("cancel-async-call".to_owned())),
@@ -769,6 +991,9 @@ async fn async_shell_can_be_cancelled_by_user() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(inbox.message_type, "System");
+    assert!(inbox.can_trigger_request);
+    assert!(inbox.cut_in);
     assert!(inbox.text.unwrap().contains("已被用户取消"));
     assert!(
         system
@@ -792,6 +1017,7 @@ async fn async_shell_shutdown_defers_result_to_recovery() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("shutdown-async-tool".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("shutdown-async-call".to_owned())),
@@ -843,6 +1069,9 @@ async fn async_shell_shutdown_defers_result_to_recovery() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(inbox.message_type, "System");
+    assert!(inbox.can_trigger_request);
+    assert!(inbox.cut_in);
     assert!(inbox.text.unwrap().contains("异常、被中断"));
     assert!(
         system
@@ -863,6 +1092,7 @@ async fn recovery_delivers_interrupted_async_result_and_preserves_its_id() {
             entity::agent_message::ActiveModel {
                 id: NotSet,
                 agent_id: Set("recover-async-tool".to_owned()),
+                can_trigger_request: Set(false),
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("recover-async-call".to_owned())),
@@ -910,18 +1140,22 @@ async fn recovery_delivers_interrupted_async_result_and_preserves_its_id() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(inbox.message_type, "System");
+    assert!(inbox.can_trigger_request);
+    assert!(inbox.cut_in);
     let text = inbox.text.unwrap();
     assert!(text.contains("异常、被中断"));
     assert!(text.contains("shell"));
     assert!(text.contains("{\"shell\":\"sh\"}"));
     assert!(
-        move_inbox_if_user_exists(&system, "recover-async-tool")
+        move_inbox_if_trigger_exists(&system, "recover-async-tool", InboxMovePolicy::AnyTrigger,)
             .await
             .unwrap()
     );
     let messages = stored_messages(&system, "recover-async-tool").await;
     let result = messages.last().unwrap();
-    assert_eq!(result.message_type, "User");
+    assert_eq!(result.message_type, "System");
+    assert!(result.can_trigger_request);
     assert_eq!(
         result.async_tool_execution_id.as_deref(),
         Some(async_id.as_str())
