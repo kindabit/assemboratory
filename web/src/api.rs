@@ -30,13 +30,33 @@ impl From<serde_json::Error> for ApiError {
     }
 }
 
+fn normalize_js_error_text(text: String) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || matches!(trimmed, "{}" | "null" | "undefined") {
+        None
+    } else {
+        Some(text)
+    }
+}
+
 fn js_error(error: JsValue) -> ApiError {
-    ApiError(
-        error
-            .as_string()
-            .or_else(|| js_sys::JSON::stringify(&error).ok()?.as_string())
-            .unwrap_or_else(|| format!("浏览器请求失败：{error:?}")),
-    )
+    error
+        .as_string()
+        .and_then(normalize_js_error_text)
+        .or_else(|| {
+            js_sys::Reflect::get(&error, &JsValue::from_str("message"))
+                .ok()?
+                .as_string()
+                .and_then(normalize_js_error_text)
+        })
+        .or_else(|| {
+            js_sys::JSON::stringify(&error)
+                .ok()?
+                .as_string()
+                .and_then(normalize_js_error_text)
+        })
+        .map(ApiError)
+        .unwrap_or_else(|| ApiError("网络连接失败或服务端不可用".to_owned()))
 }
 
 fn window() -> Result<web_sys::Window, ApiError> {
@@ -594,6 +614,21 @@ pub fn drain_receiver<T>(receiver: &mut mpsc::UnboundedReceiver<T>) -> (Vec<T>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_javascript_error_objects_do_not_become_error_messages() {
+        for text in ["", "  ", "{}", " null ", "undefined"] {
+            assert_eq!(normalize_js_error_text(text.to_owned()), None);
+        }
+        assert_eq!(
+            normalize_js_error_text("Failed to fetch".to_owned()),
+            Some("Failed to fetch".to_owned())
+        );
+        assert_eq!(
+            normalize_js_error_text("{\"message\":\"network\"}".to_owned()),
+            Some("{\"message\":\"network\"}".to_owned())
+        );
+    }
 
     #[test]
     fn sse_decoder_handles_every_byte_boundary_and_multiple_frames() {
