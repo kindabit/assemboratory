@@ -17,8 +17,8 @@ use crate::{
     system::System,
     types::{
         AbstractCotMessage, AbstractMessage, AbstractMessageType, AbstractOutputMessage,
-        AbstractToolCallMessage, AbstractUserMessage, ModelResponse, ModelResponseDelta,
-        ModelResponseFinishReason, ModelResponseUsage,
+        AbstractSystemMessage, AbstractToolCallMessage, AbstractUserMessage, ModelResponse,
+        ModelResponseDelta, ModelResponseFinishReason, ModelResponseUsage,
     },
 };
 
@@ -262,6 +262,23 @@ fn validates_supported_model_response_shapes() {
     ))
     .unwrap();
     assert!(matches!(output.as_slice(), [AbstractMessage::ToolCall(_)]));
+}
+
+#[test]
+fn rejects_system_after_a_completed_output_turn() {
+    let messages = vec![
+        AbstractMessage::User(AbstractUserMessage {
+            text: "question".to_owned(),
+            media_list: Vec::new(),
+        }),
+        AbstractMessage::Output(AbstractOutputMessage {
+            text: "answer".to_owned(),
+        }),
+        AbstractMessage::System(AbstractSystemMessage {
+            text: "late system".to_owned(),
+        }),
+    ];
+    assert!(provider::validate_message_sequence(&messages).is_err());
 }
 
 #[test]
