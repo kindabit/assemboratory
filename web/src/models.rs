@@ -189,8 +189,6 @@ pub struct AttachmentPreview {
 pub struct Message {
     pub id: i64,
     pub agent_id: String,
-    #[serde(default)]
-    pub can_trigger_request: bool,
     /// 历史消息没有该字段；只有 inbox 中的消息使用它。
     #[serde(default)]
     pub cut_in: bool,
@@ -361,7 +359,6 @@ mod tests {
                 "inbox": {
                     "id": 1,
                     "agent_id": "agent",
-                    "can_trigger_request": true,
                     "cut_in": true,
                     "message_type": "User",
                     "text": "queued",
@@ -372,8 +369,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             event,
-            AgentEvent::NewInbox { inbox }
-                if inbox.can_trigger_request && inbox.cut_in
+            AgentEvent::NewInbox { inbox } if inbox.cut_in
         ));
     }
 

@@ -60,19 +60,20 @@
 //!     }
 //!     NoActor => 不可能情况，直接退出 Actor
 //! }
-//! let last_message = agent_message 表中忽略 can_trigger_request=false 的 System 后属于该 Agent 的最后一条消息
+//! let last_message = agent_message 表中忽略 System 后属于该 Agent 的最后一条消息
 //! if last_message is None {
-//!     if agent_inbox 中有属于该 Agent 的 can_trigger_request=true 的消息 {
-//!         将所有属于该 Agent 的 User 消息和 System 消息从 inbox 搬运至 message ，搬运时所有消息保持原有相对位置
+//!     if agent_inbox 中有属于该 Agent 的 User 消息 {
+//!         将所有属于该 Agent 的 User 消息和 System 消息从 inbox 搬运至 message ， System 在前， User 在后， System 和 System 之间保留原有相对位置， User 和 User 之间保留原有相对位置
 //!         在一个事务内搬运所有消息，搬运完成后对每条消息发布一个 InboxRemoved 和 MessageAppended 事件，然后进入下一个循环
 //!     }
 //!     else {
-//!         执行最终 inbox 检查并退出 Actor ，如果执行最终 inbox 检查时发现有 can_trigger_request=true 的消息则转而进入下一个循环
+//!         执行最终 inbox 检查并退出 Actor ，如果执行最终 inbox 检查时发现有 User 则转而进入下一个循环
 //!     }
 //! }
 //! let last_message_type = last_message 的消息类型
 //! match last_message_type {
-//!     System | User => {
+//!     System => 不可能情况，直接退出 Actor
+//!     User => {
 //!         检查一次命令队列（尽可能避免在推理过程中执行 Stop 命令）
 //!         match 最新命令 {
 //!             Stop => {
@@ -86,7 +87,7 @@
 //!             Resume => 其它命令无需特殊操作，继续执行
 //!         }
 //!
-//!         if inbox 中有属于该 Agent 的 can_trigger_request=true 的消息 {
+//!         if inbox 中有属于该 Agent 的 User 消息 {
 //!             按 last_message is None 中的逻辑执行搬运
 //!         }
 //!
@@ -189,10 +190,10 @@
 //!     ToolResult => {
 //!         获取 message 中属于该 Agent 的尾部的所有 ToolCall 和 ToolResult ，取尚未有配对 ToolResult 的 ToolCall 中 index 最小者
 //!         if 不存在 index 最小者（即每一个 ToolCall 都有配对 ToolResult ） {
-//!             if inbox 中有属于该 Agent 的 can_trigger_request=true & cut_in=true 的消息 {
+//!             if inbox 中有属于该 Agent 的 User & cut_in=true 的消息 {
 //!                 按 last_message is None 中的逻辑执行搬运
 //!             }
-//!             按 match last_message_type System | User 分支执行推理请求，但不再次按任意 can_trigger_request=true 的消息检查搬运，否则普通排队消息会失去不插队的语义
+//!             按 match last_message_type User 分支执行推理请求，但不再次按任意 User 检查搬运，否则普通排队消息会失去不插队的语义
 //!         }
 //!         else {
 //!             按 match last_message_type ToolCall 分支执行工具调用

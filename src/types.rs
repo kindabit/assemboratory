@@ -138,7 +138,7 @@ impl AbstractMessage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AbstractMessageType {
     System,
     User,

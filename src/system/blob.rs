@@ -270,7 +270,6 @@ mod tests {
                 let message = entity::agent_message::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(true),
                     message_type: Set("User".to_owned()),
                     text: Set(None),
                     tool_call_id: Set(None),
@@ -295,7 +294,6 @@ mod tests {
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(true),
                     cut_in: Set(false),
                     message_type: Set("User".to_owned()),
                     text: Set(None),

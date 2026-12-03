@@ -23,7 +23,6 @@ pub struct InboxMediaVO {
 pub struct InboxVO {
     pub id: i64,
     pub agent_id: String,
-    pub can_trigger_request: bool,
     pub cut_in: bool,
     pub message_type: AbstractMessageType,
     pub text: Option<String>,
@@ -46,7 +45,6 @@ pub struct MessageMediaVO {
 pub struct MessageVO {
     pub id: i64,
     pub agent_id: String,
-    pub can_trigger_request: bool,
     pub message_type: AbstractMessageType,
     pub text: Option<String>,
     pub tool_call_id: Option<String>,

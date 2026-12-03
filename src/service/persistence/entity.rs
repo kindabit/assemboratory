@@ -127,8 +127,6 @@ pub mod agent_message {
         pub id: i64,
         #[sea_orm(indexed, unique_key = "message_id_agent")]
         pub agent_id: String,
-        /// 该消息是否能触发推理请求， System 消息可能能触发， User 消息一定能触发
-        pub can_trigger_request: bool,
         pub message_type: String,
         pub text: Option<String>,
         #[sea_orm(indexed)]
@@ -167,9 +165,7 @@ pub mod agent_inbox {
         pub id: i64,
         #[sea_orm(indexed)]
         pub agent_id: String,
-        /// 该消息是否能触发推理请求， System 消息可能能触发， User 消息一定能触发
-        pub can_trigger_request: bool,
-        /// 该消息是否插队，只有 User 消息和 System 消息才可能插队
+        /// 该消息是否插队，只有 User 消息可能插队
         pub cut_in: bool,
         pub message_type: String,
         pub text: Option<String>,

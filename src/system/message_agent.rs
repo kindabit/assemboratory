@@ -14,7 +14,7 @@ use crate::{
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
-    types::{AbstractMedia, AbstractMessageType, AbstractSystemMessage, AbstractUserMessage},
+    types::{AbstractMedia, AbstractMessageType, AbstractUserMessage},
 };
 
 const MAX_VIDEO_MEDIA_SIZE: u64 = 100 * 1024 * 1024;
@@ -23,7 +23,6 @@ const MAX_TOTAL_MEDIA_SIZE: u64 = 250 * 1024 * 1024;
 const MAX_PREVIEW_SIZE: u64 = 512 * 1024;
 
 struct IncomingMessage {
-    message_type: AbstractMessageType,
     text: String,
     media_list: Vec<AbstractMedia>,
     previews: Vec<Option<Vec<u8>>>,
@@ -115,7 +114,7 @@ fn validate_message(
 }
 
 impl System {
-    /// 发送用户消息，用户消息的 can_trigger_request 为 true ，默认 cut_in 为 false ，其中 cut_in 可以通过 user_message_cut_in 修改
+    /// 发送用户消息，默认 cut_in 为 false ，其中 cut_in 可以通过 user_message_cut_in 修改
     pub async fn message_agent(
         &self,
         agent_id: &str,
@@ -126,7 +125,6 @@ impl System {
         self.message_agent_internal(
             agent_id,
             IncomingMessage {
-                message_type: AbstractMessageType::User,
                 text,
                 media_list,
                 previews,
@@ -137,20 +135,20 @@ impl System {
         .await
     }
 
-    /// 发送异步工具执行结果，以 System 消息的形式发送， can_trigger_request 为 true ， cut_in 为 true
+    /// 发送异步工具执行结果，以 User 消息的形式发送并插队，支持文本、媒体和预览。
     pub async fn deliver_async_tool_result(
         &self,
         agent_id: &str,
-        system_message: AbstractSystemMessage,
+        user_message: AbstractUserMessage,
         previews: Vec<Option<Vec<u8>>>,
         async_tool_execution_id: String,
     ) -> Result<(), MessageAgentError> {
+        let AbstractUserMessage { text, media_list } = user_message;
         self.message_agent_internal(
             agent_id,
             IncomingMessage {
-                message_type: AbstractMessageType::System,
-                text: system_message.text,
-                media_list: Vec::new(),
+                text,
+                media_list,
                 previews,
                 async_tool_execution_id: Some(async_tool_execution_id),
                 cut_in: true,
@@ -159,13 +157,13 @@ impl System {
         .await
     }
 
-    /// 向指定 Agent 的 inbox 写入 User 或 System 消息，兼顾异步工具调用结果的投递。
+    /// 向指定 Agent 的 inbox 写入 User 消息，兼顾异步工具调用结果的投递。
     ///
     /// 首先校验消息文本不为空、媒体 MIME 合法并且不能有空媒体文件。
     /// 单个媒体文件，若是视频不得超过 100MB ，其它类型的媒体文件单个不得超过 10MB ，所有媒体文件大小之和不得超过 250MB 。
     /// 预览图若存在，必须为具有 RIFF/WebP 文件头的 WebP 图片，且单张不得超过 512KB 。
     /// 上述大小均按 1024 进制计算。
-    /// 随后若指定 Agent 存在且不处于归档状态，则写入 inbox；两条入口产生的消息均可触发推理。
+    /// 随后若指定 Agent 存在且不处于归档状态，则写入 inbox。
     /// 然后，若该 Agent 的 Actor 离线，则尝试启动该 Agent 的 Actor ，同一时刻一个 Agent 只能有一个在线的 Actor 。
     ///
     /// `previews` 必须与 `media_list` 等长并按位置对应，`None` 表示对应媒体没有预览。
@@ -175,7 +173,6 @@ impl System {
         message: IncomingMessage,
     ) -> Result<(), MessageAgentError> {
         let IncomingMessage {
-            message_type,
             text,
             media_list,
             previews,
@@ -250,9 +247,8 @@ impl System {
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set(agent_id_for_transaction.clone()),
-                    can_trigger_request: Set(true),
                     cut_in: Set(cut_in),
-                    message_type: Set(message_type.to_string()),
+                    message_type: Set(AbstractMessageType::User.to_string()),
                     text: Set(Some(text)),
                     async_tool_execution_id: Set(async_tool_execution_id),
                     created_at: Set(created_at),
@@ -326,9 +322,8 @@ impl System {
                         inbox: InboxVO {
                             id: inbox.id,
                             agent_id: inbox.agent_id,
-                            can_trigger_request: inbox.can_trigger_request,
                             cut_in: inbox.cut_in,
-                            message_type,
+                            message_type: AbstractMessageType::User,
                             text: inbox.text,
                             async_tool_execution_id: inbox.async_tool_execution_id,
                             created_at: inbox.created_at,
@@ -472,7 +467,7 @@ mod tests {
             provider_store::types::{Format, Preset},
         },
         system::System,
-        types::{AbstractMedia, AbstractMessageType, AbstractSystemMessage, AbstractUserMessage},
+        types::{AbstractMedia, AbstractMessageType, AbstractUserMessage},
     };
 
     async fn system_with_running_agent() -> (tempfile::TempDir, System) {
@@ -604,8 +599,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![true, false]
         );
-        assert_eq!(inbox.message_type, AbstractMessageType::User);
-        assert!(inbox.can_trigger_request);
+        assert!(inbox.message_type == AbstractMessageType::User);
         assert!(!inbox.cut_in);
     }
 
@@ -631,7 +625,6 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(inbox.can_trigger_request);
         assert!(!inbox.cut_in);
 
         system.user_message_cut_in(inbox.id).await.unwrap();
@@ -654,7 +647,6 @@ mod tests {
                 entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(false),
                     cut_in: Set(false),
                     message_type: Set(AbstractMessageType::System.to_string()),
                     text: Set(Some("passive".to_owned())),
@@ -678,7 +670,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn async_tool_result_is_a_triggering_cut_in_text_only_system() {
+    async fn async_tool_result_is_a_cut_in_user_with_media() {
         let (_directory, system) = system_with_running_agent().await;
         let mut events = system.agent_event_hub().subscribe("agent").await.unwrap();
         system
@@ -687,7 +679,6 @@ mod tests {
                 let call = entity::agent_message::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(false),
                     message_type: Set(AbstractMessageType::ToolCall.to_string()),
                     text: Set(None),
                     tool_call_id: Set(Some("call".to_owned())),
@@ -720,10 +711,14 @@ mod tests {
         system
             .deliver_async_tool_result(
                 "agent",
-                AbstractSystemMessage {
+                AbstractUserMessage {
                     text: "finished".to_owned(),
+                    media_list: vec![AbstractMedia {
+                        mime: "image/png".to_owned(),
+                        blob: vec![1, 2, 3],
+                    }],
                 },
-                Vec::new(),
+                vec![Some(webp_preview())],
                 "async-execution".to_owned(),
             )
             .await
@@ -743,18 +738,19 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(inbox.message_type, AbstractMessageType::System.to_string());
-        assert!(inbox.can_trigger_request);
+        assert_eq!(inbox.message_type, AbstractMessageType::User.to_string());
         assert!(inbox.cut_in);
-        assert!(media.is_empty());
+        assert_eq!(media.len(), 1);
+        assert_eq!(media[0].blob, vec![1, 2, 3]);
+        assert_eq!(media[0].preview_blob, Some(webp_preview()));
 
         let AgentEvent::NewInbox { inbox } = events.try_recv().unwrap() else {
             panic!("expected a new inbox event");
         };
-        assert_eq!(inbox.message_type, AbstractMessageType::System);
-        assert!(inbox.can_trigger_request);
+        assert!(inbox.message_type == AbstractMessageType::User);
         assert!(inbox.cut_in);
-        assert!(inbox.medias.is_empty());
+        assert_eq!(inbox.medias.len(), 1);
+        assert!(inbox.medias[0].has_preview);
         assert!(matches!(
             events.try_recv().unwrap(),
             AgentEvent::AsyncToolExecFinished { async_tool_execution_id }

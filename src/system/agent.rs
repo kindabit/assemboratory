@@ -28,7 +28,7 @@ use crate::{
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
-    types::NetworkParameter,
+    types::{AbstractMessageType, NetworkParameter},
 };
 
 async fn has_active_async_tool(
@@ -232,7 +232,7 @@ impl System {
     /// 取消归档 Agent
     ///
     /// Agent 必须 archived=true 、 actor_running=false 并且 actor_state=NoActor 。
-    /// 若 inbox 中有可触发推理的消息且 Actor 离线，则尝试启动 Actor 。
+    /// 若 inbox 中有 User 消息且 Actor 离线，则尝试启动 Actor 。
     pub async fn unarchive_agent(
         &self,
         agent_id: &str,
@@ -268,9 +268,12 @@ impl System {
                     });
                 }
 
-                let has_trigger_inbox = entity::agent_inbox::Entity::find()
+                let has_user_inbox = entity::agent_inbox::Entity::find()
                     .filter(entity::agent_inbox::Column::AgentId.eq(agent_id.as_str()))
-                    .filter(entity::agent_inbox::Column::CanTriggerRequest.eq(true))
+                    .filter(
+                        entity::agent_inbox::Column::MessageType
+                            .eq(AbstractMessageType::User.to_string()),
+                    )
                     .one(transaction)
                     .await?
                     .is_some();
@@ -282,7 +285,7 @@ impl System {
                 .update(transaction)
                 .await?;
 
-                let actor_claimed = if has_trigger_inbox {
+                let actor_claimed = if has_user_inbox {
                     let claim = entity::agent::Entity::update_many()
                         .set(entity::agent::ActiveModel {
                             actor_running: Set(true),
@@ -1167,7 +1170,6 @@ mod tests {
                 let call = entity::agent_message::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(false),
                     message_type: Set(AbstractMessageType::ToolCall.to_string()),
                     text: Set(None),
                     tool_call_id: Set(Some("call".to_owned())),
@@ -1208,9 +1210,8 @@ mod tests {
                 entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(true),
                     cut_in: Set(true),
-                    message_type: Set(AbstractMessageType::System.to_string()),
+                    message_type: Set(AbstractMessageType::User.to_string()),
                     text: Set(Some("finished".to_owned())),
                     async_tool_execution_id: Set(Some("async-execution".to_owned())),
                     created_at: Set(1),
@@ -1316,7 +1317,6 @@ mod tests {
                 entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("archived".to_owned()),
-                    can_trigger_request: Set(true),
                     cut_in: Set(false),
                     message_type: Set(AbstractMessageType::User.to_string()),
                     text: Set(Some("pending message".to_owned())),
@@ -1381,7 +1381,6 @@ mod tests {
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("archived".to_owned()),
-                    can_trigger_request: Set(true),
                     cut_in: Set(false),
                     message_type: Set("User".to_owned()),
                     text: Set(Some("inbox".to_owned())),
@@ -1404,7 +1403,6 @@ mod tests {
                 let message = entity::agent_message::ActiveModel {
                     id: NotSet,
                     agent_id: Set("archived".to_owned()),
-                    can_trigger_request: Set(false),
                     message_type: Set("ToolCall".to_owned()),
                     text: Set(None),
                     tool_call_id: Set(Some("call".to_owned())),

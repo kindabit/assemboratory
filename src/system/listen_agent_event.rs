@@ -178,7 +178,6 @@ async fn load_message_page(
             MessageVO {
                 id: message.id,
                 agent_id: message.agent_id,
-                can_trigger_request: message.can_trigger_request,
                 message_type,
                 text: message.text,
                 tool_call_id: message.tool_call_id,
@@ -239,7 +238,6 @@ async fn load_inbox(
             InboxVO {
                 id: inbox.id,
                 agent_id: inbox.agent_id,
-                can_trigger_request: inbox.can_trigger_request,
                 cut_in: inbox.cut_in,
                 message_type,
                 text: inbox.text,
@@ -368,7 +366,6 @@ mod tests {
                     let message = entity::agent_message::ActiveModel {
                         id: NotSet,
                         agent_id: Set("agent".to_owned()),
-                        can_trigger_request: Set(true),
                         message_type: Set("User".to_owned()),
                         text: Set(Some(format!("message {index}"))),
                         tool_call_id: Set(None),
@@ -399,7 +396,6 @@ mod tests {
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set("agent".to_owned()),
-                    can_trigger_request: Set(true),
                     cut_in: Set(false),
                     message_type: Set("User".to_owned()),
                     text: Set(Some("inbox".to_owned())),

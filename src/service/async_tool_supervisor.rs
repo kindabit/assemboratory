@@ -31,7 +31,7 @@ use crate::{
         persistence::{derived::AsyncToolCallInfo, entity},
     },
     system::message_agent::MessageAgentError,
-    types::AbstractSystemMessage,
+    types::{AbstractMedia, AbstractUserMessage},
 };
 
 struct RunningAsyncTool {
@@ -100,17 +100,18 @@ impl AsyncToolSupervisor {
 
             let result = task.await;
             let text = match &result {
-                Some(result) if result.media_list.is_empty() => {
-                    format_tool_result(&task_info, &result.text)
-                }
-                Some(result) => format_unsupported_media_result(&task_info, result),
+                Some(result) => format_tool_result(&task_info, &result.text),
                 None => format_cancelled_result(&task_info),
             };
+            let media_list = result
+                .map(|result| result.media_list)
+                .unwrap_or_else(Vec::new);
+            let previews = vec![None; media_list.len()];
             if let Err(error) = task_system
                 .deliver_async_tool_result(
                     &task_info.agent_id,
-                    AbstractSystemMessage { text },
-                    Vec::new(),
+                    AbstractUserMessage { text, media_list },
+                    previews,
                     id.clone(),
                 )
                 .await
@@ -152,11 +153,13 @@ impl AsyncToolSupervisor {
     /// 对每一个尚无最终结果的异步执行，向对应 Agent 投递一条中断说明。
     pub async fn recover(&self) -> Result<(), RecoverError> {
         for info in self.load_active_async_tool_calls(None).await? {
+            let media_list: Vec<AbstractMedia> = Vec::new();
             self.system
                 .deliver_async_tool_result(
                     &info.agent_id,
-                    AbstractSystemMessage {
+                    AbstractUserMessage {
                         text: format_recovered_result(&info),
+                        media_list,
                     },
                     Vec::new(),
                     info.async_tool_execution_id,
@@ -339,19 +342,6 @@ fn format_tool_result(info: &AsyncToolCallInfo, result: &str) -> String {
     )
 }
 
-/// CommandCode 实测会拒绝多模态 System；明确降级为文本失败说明，不伪装成完整成功结果。
-fn format_unsupported_media_result(
-    info: &AsyncToolCallInfo,
-    result: &crate::service::tool_store::RawToolResult,
-) -> String {
-    format!(
-        "异步工具执行结果无法完整投递：System 消息不支持媒体，{} 个媒体文件未投递。\n{}\n文本结果：\n{}",
-        result.media_list.len(),
-        format_call_context(info),
-        result.text
-    )
-}
-
 fn format_cancelled_result(info: &AsyncToolCallInfo) -> String {
     format!(
         "异步工具执行已被用户取消，结果未知，副作用未知。\n{}",
@@ -456,42 +446,4 @@ pub enum LoadAsyncToolCallInfoError {
     InvariantViolated(String),
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::types::AbstractMedia;
-
-    #[test]
-    fn unsupported_async_media_becomes_an_explicit_text_failure() {
-        let info = AsyncToolCallInfo {
-            async_tool_execution_id: "async".to_owned(),
-            tool_execution_id: "execution".to_owned(),
-            agent_id: "agent".to_owned(),
-            call_message_id: 1,
-            tool_name: "media-tool".to_owned(),
-            tool_parameter: "{}".to_owned(),
-        };
-        let result = crate::service::tool_store::RawToolResult {
-            text: "partial text".to_owned(),
-            media_list: vec![
-                AbstractMedia {
-                    mime: "image/png".to_owned(),
-                    blob: vec![1],
-                },
-                AbstractMedia {
-                    mime: "image/jpeg".to_owned(),
-                    blob: vec![2],
-                },
-            ],
-        };
-
-        let text = format_unsupported_media_result(&info, &result);
-        assert!(text.contains("结果无法完整投递"));
-        assert!(text.contains("2 个媒体文件未投递"));
-        assert!(text.contains("media-tool"));
-        assert!(text.contains("partial text"));
-        assert!(!text.starts_with("异步工具执行完成。"));
-    }
 }

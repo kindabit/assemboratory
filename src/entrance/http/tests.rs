@@ -544,7 +544,6 @@ async fn every_system_interface_is_available_over_http() {
     assert_eq!(snapshot["inbox"][0]["medias"][1]["mime"], "image/gif");
     assert_eq!(snapshot["inbox"][0]["medias"][1]["size"], 2);
     assert_eq!(snapshot["inbox"][0]["medias"][1]["has_preview"], false);
-    assert_eq!(snapshot["inbox"][0]["can_trigger_request"], true);
     assert_eq!(snapshot["inbox"][0]["cut_in"], false);
 
     let inbox_id = snapshot["inbox"][0]["id"].as_i64().unwrap();
