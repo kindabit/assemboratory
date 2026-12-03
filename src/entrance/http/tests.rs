@@ -432,6 +432,12 @@ async fn every_system_interface_is_available_over_http() {
     .await;
     assert!(empty_snapshot["message"].as_array().unwrap().is_empty());
     assert!(empty_snapshot["inbox"].as_array().unwrap().is_empty());
+    assert!(
+        empty_snapshot["asyncToolCalls"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     set_actor_running(&system, &agent_id, true).await;
     let agent_events = post(
@@ -507,6 +513,21 @@ async fn every_system_interface_is_available_over_http() {
         StatusCode::NO_CONTENT,
         "unexpected response: {body}"
     );
+
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/cancel-async-tool",
+            "cancel-async-tool-request",
+            json!({
+                "agent_id": agent_id,
+                "async_tool_execution_id": "not-running",
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unexpected response: {body}");
 
     let snapshot = successful_json(
         &app,
@@ -654,6 +675,7 @@ async fn every_system_interface_is_available_over_http() {
         ("toggle-heartbeat-request", "toggle_cache_heartbeat"),
         ("message-request", "message_agent"),
         ("command-request", "command_agent"),
+        ("cancel-async-tool-request", "cancel_async_tool"),
         ("archive-request", "archive_agent"),
         ("unarchive-request", "unarchive_agent"),
         ("archive-again-request", "archive_agent"),

@@ -216,7 +216,11 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                                     app.modal.set(Some(Modal::AgentConfig(current_agent.get_untracked())));
                                 }
                             } disabled=move || current_agent.get().actor_running || current_agent.get().archived>"配置模型与网络"</button>
-                            <button on:click=archive disabled=move || current_agent.get().actor_running && !current_agent.get().archived>{move || if current_agent.get().archived { "解除归档" } else { "归档 Agent" }}</button>
+                            <button on:click=archive disabled=move || {
+                                (current_agent.get().actor_running
+                                    || !conversation.async_tool_calls.with(|calls| calls.is_empty()))
+                                    && !current_agent.get().archived
+                            }>{move || if current_agent.get().archived { "解除归档" } else { "归档 Agent" }}</button>
                             <button class="danger" on:click=delete disabled=move || !current_agent.get().archived>"永久删除"</button>
                         </div>
                     </div>
@@ -230,6 +234,36 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                     <button hidden=move || !matches!(current_agent.get().actor_state, ActorState::Paused | ActorState::Stopped) on:click=move |_| resume_command(AgentCommand::Resume)>"恢复"</button>
                     <button hidden=move || !current_agent.get().actor_running on:click=move |_| stop_command(AgentCommand::Stop)>"停止"</button>
                 </div>
+            </div>
+
+            <div class="async-tool-list" hidden=move || conversation.async_tool_calls.with(|calls| calls.is_empty())>
+                <For
+                    each=move || conversation.async_tool_calls.get()
+                    key=|call| call.async_tool_execution_id.clone()
+                    children=move |call| {
+                        let agent_id = agent_id.clone();
+                        let execution_id = call.async_tool_execution_id.clone();
+                        let cancel_id = execution_id.clone();
+                        view! {
+                            <div class="async-tool-item">
+                                <div class="async-tool-copy">
+                                    <strong>{call.tool_name.clone()}</strong>
+                                    <span>"异步执行中"</span>
+                                    <code title=execution_id>{call.tool_parameter.clone()}</code>
+                                </div>
+                                <button on:click=move |_| {
+                                    let agent_id = agent_id.clone();
+                                    let cancel_id = cancel_id.clone();
+                                    spawn_local(async move {
+                                        if let Err(error) = api::cancel_async_tool(&agent_id, &cancel_id).await {
+                                            app.toast(format!("取消异步工具失败：{error}"), true);
+                                        }
+                                    });
+                                }>"取消"</button>
+                            </div>
+                        }
+                    }
+                />
             </div>
 
             <div class="agent-error" hidden=move || current_agent.get().error.is_none()>
@@ -257,6 +291,7 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                     <div class="conversation-empty" hidden=move || {
                         !conversation.messages.with(|messages| messages.is_empty())
                             || !conversation.inbox.with(|inbox| inbox.is_empty())
+                            || !conversation.async_tool_calls.with(|calls| calls.is_empty())
                             || conversation.live_visible.get()
                     }>
                         <div class="empty-orbit"><span></span><span></span><span></span></div>

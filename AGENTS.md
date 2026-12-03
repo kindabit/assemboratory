@@ -19,6 +19,7 @@ src/
         agent_actor.rs # Agent 推理循环、事件发布与命令处理
         agent_command_hub.rs # per-agent “客户端 -> 服务端” Agent 命令上传
         agent_event_hub.rs # per-agent “服务端 -> 客户端” Agent 事件广播
+        async_tool_supervisor.rs # 异步工具调用监管
         cache_heartbeat.rs # 缓存保活
         inference_request.rs # 请求参数组装
         persistence.rs # 数据库持久化
@@ -74,3 +75,7 @@ ASSEMBORATORY_HTTP_ADDR 覆盖监听 ip 和端口
 # 备忘
 
 /blob/get-media 是 get 接口，支持 byte range
+
+错误类型按具体行为细分，而不是整个模块共用一个错误类型
+
+如果工具在执行过程中需要操作 System ，只能调用公开接口（避免耦合程度太深）

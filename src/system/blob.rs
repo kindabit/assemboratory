@@ -296,6 +296,7 @@ mod tests {
                     agent_id: Set("agent".to_owned()),
                     message_type: Set("User".to_owned()),
                     text: Set(None),
+                    async_tool_execution_id: Set(None),
                     created_at: Set(1),
                 }
                 .insert(transaction)

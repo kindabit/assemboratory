@@ -72,6 +72,7 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "keyring",
+ "libc",
  "mime",
  "rand 0.10.4",
  "reqwest",
@@ -89,6 +90,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

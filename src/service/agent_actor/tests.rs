@@ -109,6 +109,33 @@ async fn system_with_agent(agent_id: &str) -> System {
     system
 }
 
+fn shell_arguments(system: &System, long_running: bool) -> Option<String> {
+    let definition = system
+        .tool_store()
+        .definitions()
+        .iter()
+        .find(|definition| definition.name == "shell")?;
+    let shell = definition.parameters_schema["properties"]["shell"]["enum"][0]
+        .as_str()?
+        .to_owned();
+    let command = match (shell.as_str(), long_running) {
+        ("cmd", false) => "echo async-shell-result",
+        ("cmd", true) => "ping -n 31 127.0.0.1 >nul",
+        ("powershell" | "pwsh", false) => "Write-Output async-shell-result",
+        ("powershell" | "pwsh", true) => "Start-Sleep -Seconds 30",
+        (_, false) => "printf async-shell-result",
+        (_, true) => "sleep 30",
+    };
+    Some(
+        serde_json::json!({
+            "shell": shell,
+            "command": command,
+            "is_async": true
+        })
+        .to_string(),
+    )
+}
+
 async fn stored_agent(system: &System, agent_id: &str) -> entity::agent::Model {
     let agent_id = agent_id.to_owned();
     system
@@ -443,6 +470,7 @@ async fn moves_an_inbox_batch_and_its_media_atomically() {
                     agent_id: Set("inbox".to_owned()),
                     message_type: Set(message_type.to_string()),
                     text: Set(Some(text.to_owned())),
+                    async_tool_execution_id: Set(None),
                     created_at: Set(created_at as i64),
                 }
                 .insert(transaction)
@@ -568,6 +596,344 @@ async fn claims_and_executes_a_tool_before_storing_its_result() {
             .unwrap(),
         ToolExecutionClaim::AlreadyExists
     ));
+}
+
+#[tokio::test]
+async fn async_shell_returns_receipt_then_delivers_final_result() {
+    let system = system_with_agent("async-tool").await;
+    let Some(arguments) = shell_arguments(&system, false) else {
+        return;
+    };
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("async-tool".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("async-call".to_owned())),
+                tool_name: Set(Some("shell".to_owned())),
+                tool_arguments: Set(Some(arguments)),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let mut events = system
+        .agent_event_hub()
+        .subscribe("async-tool")
+        .await
+        .unwrap();
+    let command_queue = actor_command_queue(&system, "async-tool").await.unwrap();
+    execute_tool_call(&system, "async-tool", &command_queue, tool_call)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let messages = stored_messages(&system, "async-tool").await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].message_type, "ToolResult");
+    assert!(messages[1].text.as_deref().unwrap().contains("异步启动"));
+    assert_eq!(messages[1].async_tool_execution_id, None);
+    let execution = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::async_tool_execution::Entity::find()
+                .one(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = system.get_agent_snapshot("async-tool").await.unwrap();
+    if !snapshot.async_tool_calls.is_empty() {
+        assert_eq!(
+            snapshot.async_tool_calls[0].async_tool_execution_id,
+            execution.id
+        );
+    }
+
+    let inbox = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let inbox = system
+                .persistence()
+                .transaction(async |transaction| {
+                    entity::agent_inbox::Entity::find()
+                        .filter(
+                            entity::agent_inbox::Column::AsyncToolExecutionId
+                                .eq(execution.id.as_str()),
+                        )
+                        .one(transaction)
+                        .await
+                })
+                .await
+                .unwrap();
+            if let Some(inbox) = inbox {
+                break inbox;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(inbox.text.unwrap().contains("async-shell-result"));
+
+    let mut started = false;
+    let mut finished = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AgentEvent::AsyncToolExecStarted { async_tool_info } => {
+                assert_eq!(async_tool_info.async_tool_execution_id, execution.id);
+                started = true;
+            }
+            AgentEvent::AsyncToolExecFinished {
+                async_tool_execution_id,
+            } => {
+                assert_eq!(async_tool_execution_id, execution.id);
+                finished = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(started);
+    assert!(finished);
+    assert!(
+        system
+            .async_tool_supervisor()
+            .get_async_tool_executions("async-tool")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn async_shell_can_be_cancelled_by_user() {
+    let system = system_with_agent("cancel-async-tool").await;
+    let Some(arguments) = shell_arguments(&system, true) else {
+        return;
+    };
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("cancel-async-tool".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("cancel-async-call".to_owned())),
+                tool_name: Set(Some("shell".to_owned())),
+                tool_arguments: Set(Some(arguments)),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let command_queue = actor_command_queue(&system, "cancel-async-tool")
+        .await
+        .unwrap();
+    execute_tool_call(&system, "cancel-async-tool", &command_queue, tool_call)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let snapshot = system
+        .get_agent_snapshot("cancel-async-tool")
+        .await
+        .unwrap();
+    assert_eq!(snapshot.async_tool_calls.len(), 1);
+    let id = snapshot.async_tool_calls[0].async_tool_execution_id.clone();
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        system.cancel_async_tool_execution("cancel-async-tool", &id),
+    )
+    .await
+    .expect("async Shell cancellation timed out")
+    .unwrap();
+    let inbox = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_inbox::Entity::find()
+                .filter(entity::agent_inbox::Column::AsyncToolExecutionId.eq(id))
+                .one(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(inbox.text.unwrap().contains("已被用户取消"));
+    assert!(
+        system
+            .get_agent_snapshot("cancel-async-tool")
+            .await
+            .unwrap()
+            .async_tool_calls
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn async_shell_shutdown_defers_result_to_recovery() {
+    let system = system_with_agent("shutdown-async-tool").await;
+    let Some(arguments) = shell_arguments(&system, true) else {
+        return;
+    };
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("shutdown-async-tool".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("shutdown-async-call".to_owned())),
+                tool_name: Set(Some("shell".to_owned())),
+                tool_arguments: Set(Some(arguments)),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let command_queue = actor_command_queue(&system, "shutdown-async-tool")
+        .await
+        .unwrap();
+    execute_tool_call(&system, "shutdown-async-tool", &command_queue, tool_call)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        system.async_tool_supervisor().shutdown(),
+    )
+    .await
+    .expect("async tool shutdown timed out");
+    assert!(
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox::Entity::find().all(transaction).await
+            })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let snapshot = system
+        .get_agent_snapshot("shutdown-async-tool")
+        .await
+        .unwrap();
+    assert_eq!(snapshot.async_tool_calls.len(), 1);
+
+    system.async_tool_supervisor().recover().await.unwrap();
+    let inbox = system
+        .persistence()
+        .transaction(async |transaction| entity::agent_inbox::Entity::find().one(transaction).await)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(inbox.text.unwrap().contains("异常、被中断"));
+    assert!(
+        system
+            .get_agent_snapshot("shutdown-async-tool")
+            .await
+            .unwrap()
+            .async_tool_calls
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn recovery_delivers_interrupted_async_result_and_preserves_its_id() {
+    let system = system_with_agent("recover-async-tool").await;
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("recover-async-tool".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("recover-async-call".to_owned())),
+                tool_name: Set(Some("shell".to_owned())),
+                tool_arguments: Set(Some("{\"shell\":\"sh\"}".to_owned())),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let ToolExecutionClaim::Claimed { tool_execution_id } =
+        claim_tool_execution(&system, "recover-async-tool", tool_call.id)
+            .await
+            .unwrap()
+    else {
+        panic!("new tool execution must be claimed");
+    };
+    let async_id = uuid::Uuid::new_v4().to_string();
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::async_tool_execution::ActiveModel {
+                id: Set(async_id.clone()),
+                tool_execution_id: Set(tool_execution_id),
+                agent_id: Set("recover-async-tool".to_owned()),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+
+    system.async_tool_supervisor().recover().await.unwrap();
+    let inbox = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_inbox::Entity::find()
+                .filter(entity::agent_inbox::Column::AsyncToolExecutionId.eq(&async_id))
+                .one(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let text = inbox.text.unwrap();
+    assert!(text.contains("异常、被中断"));
+    assert!(text.contains("shell"));
+    assert!(text.contains("{\"shell\":\"sh\"}"));
+    assert!(
+        move_inbox_if_user_exists(&system, "recover-async-tool")
+            .await
+            .unwrap()
+    );
+    let messages = stored_messages(&system, "recover-async-tool").await;
+    let result = messages.last().unwrap();
+    assert_eq!(result.message_type, "User");
+    assert_eq!(
+        result.async_tool_execution_id.as_deref(),
+        Some(async_id.as_str())
+    );
+    assert!(
+        system
+            .async_tool_supervisor()
+            .get_async_tool_executions("recover-async-tool")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

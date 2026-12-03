@@ -124,6 +124,15 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .actor-toolbar > div { display: flex; gap: 4px; }
 .actor-toolbar button { padding: 2px 7px; border: 0; border-radius: 3px; color: #767a72; background: transparent; font-size: 11px; }
 .actor-toolbar button:hover { background: #e9e9e2; color: #34372f; }
+.async-tool-list { flex: 0 0 auto; max-height: 180px; overflow-y: auto; padding: 7px 20px; border-bottom: 1px solid #e6e5dc; background: #fbfaf4; }
+.async-tool-item { display: flex; align-items: center; gap: 12px; padding: 5px 0; }
+.async-tool-item + .async-tool-item { border-top: 1px solid #eceae0; }
+.async-tool-copy { display: grid; grid-template-columns: auto auto; flex: 1; min-width: 0; gap: 2px 8px; }
+.async-tool-copy strong { color: #5d6255; font-size: 12px; }
+.async-tool-copy span { color: #a0795e; font-size: 11px; }
+.async-tool-copy code { grid-column: 1 / -1; overflow: hidden; color: #8b8e82; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.async-tool-item > button { flex: 0 0 auto; padding: 3px 9px; border: 1px solid #ddcfc3; border-radius: 4px; color: #a05748; background: transparent; font-size: 11px; }
+.async-tool-item > button:hover { background: #f4e8df; }
 .agent-error { flex: 0 0 auto; display: flex; gap: 8px; padding: 8px 20px; color: #a34841; background: #faece8; border-bottom: 1px solid #efd6cf; font-size: 12px; line-height: 1.5; }
 .agent-error strong { flex: 0 0 auto; }
 .agent-error span { overflow-wrap: anywhere; }

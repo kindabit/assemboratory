@@ -1,10 +1,12 @@
-use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
 use std::path::Path;
 
-use crate::service::tool_store::{RawToolResult, ToolDefinition, text_result};
+use crate::{
+    System,
+    service::tool_store::{RawToolResult, ToolDefinition, ToolExecOutcome, text_result},
+};
 
 pub fn read_local_text_file() -> ToolDefinition {
     ToolDefinition {
@@ -36,8 +38,8 @@ pub fn read_local_text_file() -> ToolDefinition {
     }
 }
 
-fn exec(parameters: Value, cancel: CancellationToken) -> BoxFuture<'static, Option<RawToolResult>> {
-    Box::pin(exec_async(parameters, cancel))
+fn exec(_system: System, parameters: Value, cancel: CancellationToken) -> ToolExecOutcome {
+    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
 }
 
 async fn exec_async(parameters: Value, cancel: CancellationToken) -> Option<RawToolResult> {

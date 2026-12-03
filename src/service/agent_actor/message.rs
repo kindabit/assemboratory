@@ -158,7 +158,7 @@ pub(super) async fn move_inbox_if_user_exists(
                         tool_call_id: Set(None),
                         tool_name: Set(None),
                         tool_arguments: Set(None),
-                        async_tool_execution_id: Set(None),
+                        async_tool_execution_id: Set(inbox.async_tool_execution_id.clone()),
                         created_at: Set(inbox.created_at),
                     }
                     .insert(transaction)

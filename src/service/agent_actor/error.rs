@@ -1,7 +1,9 @@
 use sea_orm::{DbErr, TransactionError};
 use thiserror::Error;
 
-use crate::service::agent_event_hub::PublishError;
+use crate::service::{
+    agent_event_hub::PublishError, async_tool_supervisor::AcceptAsyncToolCallError,
+};
 
 pub(super) fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
@@ -19,6 +21,8 @@ pub(super) enum ActorFatalError {
     FailToAccessDatabase(#[from] DbErr),
     #[error(transparent)]
     FailToPublishAgentEvent(#[from] PublishError),
+    #[error(transparent)]
+    FailToAcceptAsyncTool(#[from] AcceptAsyncToolCallError),
     #[error("agent {0} does not exist")]
     AgentNotFound(String),
     #[error("agent {0} is archived")]

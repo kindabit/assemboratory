@@ -13,7 +13,7 @@ use crate::{
         agent_event_hub::{
             AgentEvent, InboxMediaVO, InboxVO, MessageMediaVO, MessageVO, SubscribeError,
         },
-        persistence::entity,
+        persistence::{derived::AsyncToolCallInfo, entity},
     },
     system::{System, SystemLockRequest},
     types::AbstractMessageType,
@@ -26,6 +26,8 @@ const HISTORY_PAGE_SIZE: i64 = 20;
 pub struct AgentSnapshot {
     pub message: Vec<MessageVO>,
     pub inbox: Vec<InboxVO>,
+    #[serde(rename = "asyncToolCalls")]
+    pub async_tool_calls: Vec<AsyncToolCallInfo>,
 }
 
 impl System {
@@ -75,7 +77,16 @@ impl System {
                 TransactionError::Transaction(error) => error,
             })?;
 
-        Ok(AgentSnapshot { message, inbox })
+        let async_tool_calls = self
+            .async_tool_supervisor()
+            .get_async_tool_executions(&agent_id)
+            .await
+            .map_err(GetAgentSnapshotError::FailToGetAsyncToolCalls)?;
+        Ok(AgentSnapshot {
+            message,
+            inbox,
+            async_tool_calls,
+        })
     }
 
     /// 获取指定 Agent 的特定消息之前的一页历史
@@ -229,6 +240,7 @@ async fn load_inbox(
                 agent_id: inbox.agent_id,
                 message_type,
                 text: inbox.text,
+                async_tool_execution_id: inbox.async_tool_execution_id,
                 created_at: inbox.created_at,
                 medias: media
                     .into_iter()
@@ -258,6 +270,10 @@ pub enum GetAgentSnapshotError {
     AgentNotFound { agent_id: String },
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
+    #[error(transparent)]
+    FailToGetAsyncToolCalls(
+        #[from] crate::service::async_tool_supervisor::GetAsyncToolExecutionsError,
+    ),
 }
 
 #[derive(Error, Debug)]
@@ -381,6 +397,7 @@ mod tests {
                     agent_id: Set("agent".to_owned()),
                     message_type: Set("User".to_owned()),
                     text: Set(Some("inbox".to_owned())),
+                    async_tool_execution_id: Set(None),
                     created_at: Set(45),
                 }
                 .insert(transaction)

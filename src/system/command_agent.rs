@@ -58,6 +58,31 @@ impl System {
         self.agent_command_hub.push(agent_id, agent_command).await?;
         Ok(())
     }
+
+    /// 用户手动取消异步工具；与 Actor 的 Pause/Stop 命令完全独立。
+    pub async fn cancel_async_tool_execution(
+        &self,
+        agent_id: &str,
+        async_tool_execution_id: &str,
+    ) -> Result<(), CancelAsyncToolExecutionError> {
+        let executions = self
+            .async_tool_supervisor()
+            .get_async_tool_executions(agent_id)
+            .await?;
+        if !executions
+            .iter()
+            .any(|execution| execution.async_tool_execution_id == async_tool_execution_id)
+        {
+            return Err(CancelAsyncToolExecutionError::AsyncToolNotRunning {
+                agent_id: agent_id.to_owned(),
+                async_tool_execution_id: async_tool_execution_id.to_owned(),
+            });
+        }
+        self.async_tool_supervisor()
+            .kill_async_tool_execution(async_tool_execution_id)
+            .await?;
+        Ok(())
+    }
 }
 
 #[derive(Error, Debug)]
@@ -70,6 +95,23 @@ pub enum CommandAgentError {
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
     FailToPushAgentCommand(#[from] PushError),
+}
+
+#[derive(Error, Debug)]
+pub enum CancelAsyncToolExecutionError {
+    #[error("async tool execution {async_tool_execution_id} is not running for agent {agent_id}")]
+    AsyncToolNotRunning {
+        agent_id: String,
+        async_tool_execution_id: String,
+    },
+    #[error(transparent)]
+    GetAsyncToolExecutions(
+        #[from] crate::service::async_tool_supervisor::GetAsyncToolExecutionsError,
+    ),
+    #[error(transparent)]
+    KillAsyncToolExecution(
+        #[from] crate::service::async_tool_supervisor::KillAsyncToolExecutionError,
+    ),
 }
 
 #[cfg(test)]

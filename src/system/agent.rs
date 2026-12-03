@@ -7,7 +7,7 @@
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
-    ColumnTrait, EntityTrait, QueryFilter, TransactionError,
+    ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, TransactionError,
     sea_query::Query,
 };
 use serde::Deserialize;
@@ -30,6 +30,33 @@ use crate::{
     system::{System, SystemLockRequest},
     types::{AbstractMessageType, NetworkParameter},
 };
+
+async fn has_active_async_tool(
+    transaction: &DatabaseTransaction,
+    agent_id: &str,
+) -> Result<bool, sea_orm::DbErr> {
+    // 一次主查询找出没有任何最终结果引用的异步执行。
+    // NOT IN 子查询必须排除 NULL，否则 SQL 的三值逻辑会让整个条件始终不为 TRUE。
+    let message_results = Query::select()
+        .column(entity::agent_message::Column::AsyncToolExecutionId)
+        .from(entity::agent_message::Entity)
+        .and_where(entity::agent_message::Column::AgentId.eq(agent_id))
+        .and_where(entity::agent_message::Column::AsyncToolExecutionId.is_not_null())
+        .to_owned();
+    let inbox_results = Query::select()
+        .column(entity::agent_inbox::Column::AsyncToolExecutionId)
+        .from(entity::agent_inbox::Entity)
+        .and_where(entity::agent_inbox::Column::AgentId.eq(agent_id))
+        .and_where(entity::agent_inbox::Column::AsyncToolExecutionId.is_not_null())
+        .to_owned();
+    let active = entity::async_tool_execution::Entity::find()
+        .filter(entity::async_tool_execution::Column::AgentId.eq(agent_id))
+        .filter(entity::async_tool_execution::Column::Id.not_in_subquery(message_results))
+        .filter(entity::async_tool_execution::Column::Id.not_in_subquery(inbox_results))
+        .one(transaction)
+        .await?;
+    Ok(active.is_some())
+}
 
 #[derive(Deserialize)]
 pub struct ConfigAgentParameter {
@@ -141,7 +168,7 @@ impl System {
 
     /// 归档指定 Agent
     ///
-    /// 被归档 Agent 必须 actor_running=false 并且 actor_state=NoActor
+    /// 被归档 Agent 必须 actor_running=false 并且 actor_state=NoActor 同时没有未结算的异步工具调用
     pub async fn archive_agent(&self, agent_id: &str) -> Result<AgentSanitized, ArchiveAgentError> {
         let _locks = self
             .locks
@@ -170,6 +197,11 @@ impl System {
                 if model.actor_running || model.actor_state != AgentActorState::NoActor.to_string()
                 {
                     return Err(ArchiveAgentError::AgentRunning {
+                        agent_id: agent_id.clone(),
+                    });
+                }
+                if has_active_async_tool(transaction, agent_id.as_str()).await? {
+                    return Err(ArchiveAgentError::AgentHasRunningAsyncTool {
                         agent_id: agent_id.clone(),
                     });
                 }
@@ -306,7 +338,8 @@ impl System {
 
     /// 删除 Agent
     ///
-    /// 被删除的 Agent 必须已归档，删除 Agent 的同时删除连带历史消息并在 key 无人使用时从操作系统 keyring 中删除该 key
+    /// 被删除的 Agent 必须已归档，同时没有未结算的异步工具调用，
+    /// 删除 Agent 的同时删除连带历史消息并在 key 无人使用时从操作系统 keyring 中删除该 key
     pub async fn delete_agent(&self, agent_id: &str) -> Result<AgentSanitized, DeleteAgentError> {
         let _locks = self
             .locks
@@ -336,6 +369,11 @@ impl System {
                     })?;
                 if !model.archived {
                     return Err(DeleteAgentError::AgentNotArchived {
+                        agent_id: agent_id.clone(),
+                    });
+                }
+                if has_active_async_tool(transaction, agent_id.as_str()).await? {
+                    return Err(DeleteAgentError::AgentHasRunningAsyncTool {
                         agent_id: agent_id.clone(),
                     });
                 }
@@ -698,6 +736,8 @@ pub enum ArchiveAgentError {
     AgentArchived { agent_id: String },
     #[error("agent {agent_id} has a running actor")]
     AgentRunning { agent_id: String },
+    #[error("agent {agent_id} has a running async tool")]
+    AgentHasRunningAsyncTool { agent_id: String },
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
 }
@@ -722,6 +762,8 @@ pub enum DeleteAgentError {
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is not archived")]
     AgentNotArchived { agent_id: String },
+    #[error("agent {agent_id} has a running async tool")]
+    AgentHasRunningAsyncTool { agent_id: String },
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
@@ -1118,6 +1160,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn archive_checks_async_tool_results_in_one_query() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_agent(&system, "agent", false, AgentActorState::NoActor, false).await;
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                let call = entity::agent_message::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set("agent".to_owned()),
+                    message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                    text: Set(None),
+                    tool_call_id: Set(Some("call".to_owned())),
+                    tool_name: Set(Some("shell".to_owned())),
+                    tool_arguments: Set(Some("{}".to_owned())),
+                    async_tool_execution_id: Set(None),
+                    created_at: Set(0),
+                }
+                .insert(transaction)
+                .await?;
+                entity::tool_execution::ActiveModel {
+                    id: Set("tool-execution".to_owned()),
+                    message_id: Set(call.id),
+                    agent_id: Set("agent".to_owned()),
+                    started_at: Set(0),
+                }
+                .insert(transaction)
+                .await?;
+                entity::async_tool_execution::ActiveModel {
+                    id: Set("async-execution".to_owned()),
+                    tool_execution_id: Set("tool-execution".to_owned()),
+                    agent_id: Set("agent".to_owned()),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            system.archive_agent("agent").await,
+            Err(ArchiveAgentError::AgentHasRunningAsyncTool { .. })
+        ));
+
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_inbox::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set("agent".to_owned()),
+                    message_type: Set(AbstractMessageType::User.to_string()),
+                    text: Set(Some("finished".to_owned())),
+                    async_tool_execution_id: Set(Some("async-execution".to_owned())),
+                    created_at: Set(1),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+        assert!(system.archive_agent("agent").await.is_ok());
+    }
+
+    #[tokio::test]
     async fn archive_unarchive_and_list_agents() {
         let directory = tempfile::tempdir().unwrap();
         let system = System::new(&database_url(&directory)).await.unwrap();
@@ -1212,6 +1318,7 @@ mod tests {
                     agent_id: Set("archived".to_owned()),
                     message_type: Set(AbstractMessageType::User.to_string()),
                     text: Set(Some("pending message".to_owned())),
+                    async_tool_execution_id: Set(None),
                     created_at: Set(0),
                 }
                 .insert(transaction)
@@ -1274,6 +1381,7 @@ mod tests {
                     agent_id: Set("archived".to_owned()),
                     message_type: Set("User".to_owned()),
                     text: Set(Some("inbox".to_owned())),
+                    async_tool_execution_id: Set(None),
                     created_at: Set(0),
                 }
                 .insert(transaction)

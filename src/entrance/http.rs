@@ -1,6 +1,7 @@
 mod agent;
 mod agent_preset;
 mod blob;
+mod cancel_async_tool;
 mod command_agent;
 mod common;
 mod listen_agent_event;
@@ -97,6 +98,10 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
             post(message_agent::message_agent).layer(DefaultBodyLimit::disable()),
         )
         .route("/agent/command-agent", post(command_agent::command_agent))
+        .route(
+            "/agent/cancel-async-tool",
+            post(cancel_async_tool::cancel_async_tool),
+        )
         .route(
             "/agent/listen-agent-event",
             post(listen_agent_event::listen::listen_agent_event),

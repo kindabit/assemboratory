@@ -10,6 +10,13 @@ modality 可能需要细化到 mime ，不确定不同模型是否接受不同�
 客户端使用证书才能连接服务端
 服务端之间互联也需要证书
 显示 usage ，实时 tps
+统计数据
+系统提示词
+release 模式下对工具调用的 catch_unwind 是否能生效？
+每个 agent 单独的工作目录
+agent 之间的可见性， agent 之间互相发送消息
+不要用 User 信息承载异步工具执行结果
+powershell 和 cmd 的中文输出乱码问题
 
 # 待回答问题
 

@@ -12,7 +12,7 @@ use crate::{
         agent_command_hub::AgentCommandQueue,
         agent_event_hub::AgentEvent,
         persistence::entity,
-        tool_store::{RawToolResult, ToolStoreExecuteError},
+        tool_store::{RawToolResult, ToolExecOutcome, ToolStoreExecuteError},
     },
     system::{System, SystemLockRequest},
     types::AbstractMessageType,
@@ -88,7 +88,7 @@ pub(super) fn next_tool_call(
 }
 
 pub(super) enum ToolExecutionClaim {
-    Claimed,
+    Claimed { tool_execution_id: String },
     AlreadyExists,
 }
 
@@ -117,15 +117,16 @@ pub(super) async fn claim_tool_execution(
                     return Ok(ToolExecutionClaim::AlreadyExists);
                 }
 
+                let tool_execution_id = uuid::Uuid::new_v4().to_string();
                 entity::tool_execution::ActiveModel {
-                    id: Set(uuid::Uuid::new_v4().to_string()),
+                    id: Set(tool_execution_id.clone()),
                     message_id: Set(message_id),
                     agent_id: Set(agent_id.clone()),
                     started_at: Set(chrono::Utc::now().timestamp_millis()),
                 }
                 .insert(transaction)
                 .await?;
-                Ok(ToolExecutionClaim::Claimed)
+                Ok(ToolExecutionClaim::Claimed { tool_execution_id })
             })
             .await,
     )
@@ -179,22 +180,62 @@ pub(super) async fn execute_tool_call(
             persist_tool_result(system, agent_id, tool_call_id, unknown_tool_result()).await?;
             Ok(Ok(AgentActorState::Running))
         }
-        ToolExecutionClaim::Claimed => {
+        ToolExecutionClaim::Claimed { tool_execution_id } => {
             let cancellation = CancellationToken::new();
-            let tool_future =
-                system
-                    .tool_store()
-                    .execute(&tool_name, &arguments, cancellation.clone());
-            let state = drive_tool_execution(
-                system,
-                agent_id,
-                command_queue,
-                tool_call_id,
-                cancellation,
-                tool_future,
-            )
-            .await?;
-            Ok(Ok(state))
+            let outcome = system.tool_store().execute(
+                system.clone(),
+                &tool_name,
+                &arguments,
+                cancellation.clone(),
+            );
+            match outcome {
+                Ok(ToolExecOutcome::Sync(task)) => {
+                    let tool_future = async move {
+                        Ok::<Option<RawToolResult>, ToolStoreExecuteError>(task.await)
+                    };
+                    let state = drive_tool_execution(
+                        system,
+                        agent_id,
+                        command_queue,
+                        tool_call_id,
+                        cancellation,
+                        tool_future,
+                    )
+                    .await?;
+                    Ok(Ok(state))
+                }
+                Ok(ToolExecOutcome::Async { receipt, task }) => {
+                    let async_tool_execution_id = uuid::Uuid::new_v4().to_string();
+                    persist_async_tool_receipt(
+                        system,
+                        agent_id,
+                        tool_call_id,
+                        receipt,
+                        tool_execution_id,
+                        async_tool_execution_id.clone(),
+                    )
+                    .await?;
+                    system
+                        .async_tool_supervisor()
+                        .accept_async_tool_call(async_tool_execution_id, cancellation, task)
+                        .await?;
+                    // 异步工具不经过 drive_tool_execution，因此不响应 Actor 的 Pause/Stop。
+                    Ok(Ok(AgentActorState::Running))
+                }
+                Err(error) => {
+                    let tool_future = async move { Err(error) };
+                    let state = drive_tool_execution(
+                        system,
+                        agent_id,
+                        command_queue,
+                        tool_call_id,
+                        cancellation,
+                        tool_future,
+                    )
+                    .await?;
+                    Ok(Ok(state))
+                }
+            }
         }
     }
 }
@@ -265,6 +306,34 @@ async fn persist_tool_result(
     tool_call_id: String,
     result: RawToolResult,
 ) -> Result<(), ActorFatalError> {
+    persist_tool_result_inner(system, agent_id, tool_call_id, result, None).await
+}
+
+async fn persist_async_tool_receipt(
+    system: &System,
+    agent_id: &str,
+    tool_call_id: String,
+    result: RawToolResult,
+    tool_execution_id: String,
+    async_tool_execution_id: String,
+) -> Result<(), ActorFatalError> {
+    persist_tool_result_inner(
+        system,
+        agent_id,
+        tool_call_id,
+        result,
+        Some((tool_execution_id, async_tool_execution_id)),
+    )
+    .await
+}
+
+async fn persist_tool_result_inner(
+    system: &System,
+    agent_id: &str,
+    tool_call_id: String,
+    result: RawToolResult,
+    async_execution: Option<(String, String)>,
+) -> Result<(), ActorFatalError> {
     let _locks = system
         .locks()
         .acquire_locks([
@@ -281,6 +350,15 @@ async fn persist_tool_result(
         system
             .persistence()
             .transaction(async |transaction| {
+                if let Some((tool_execution_id, async_tool_execution_id)) = &async_execution {
+                    entity::async_tool_execution::ActiveModel {
+                        id: Set(async_tool_execution_id.clone()),
+                        tool_execution_id: Set(tool_execution_id.clone()),
+                        agent_id: Set(agent_id_for_transaction.clone()),
+                    }
+                    .insert(transaction)
+                    .await?;
+                }
                 let message = entity::agent_message::ActiveModel {
                     id: NotSet,
                     agent_id: Set(agent_id_for_transaction),

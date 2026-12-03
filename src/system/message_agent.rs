@@ -105,7 +105,33 @@ fn validate_message(
 }
 
 impl System {
-    /// 向指定 Agent 发送消息
+    pub async fn message_agent(
+        &self,
+        agent_id: &str,
+        user_message: AbstractUserMessage,
+        previews: Vec<Option<Vec<u8>>>,
+    ) -> Result<(), MessageAgentError> {
+        self.message_agent_internal(agent_id, user_message, previews, None)
+            .await
+    }
+
+    pub async fn deliver_async_tool_result(
+        &self,
+        agent_id: &str,
+        user_message: AbstractUserMessage,
+        previews: Vec<Option<Vec<u8>>>,
+        async_tool_execution_id: String,
+    ) -> Result<(), MessageAgentError> {
+        self.message_agent_internal(
+            agent_id,
+            user_message,
+            previews,
+            Some(async_tool_execution_id),
+        )
+        .await
+    }
+
+    /// 向指定 Agent 发送消息，兼顾异步工具调用结果的投递
     ///
     /// 首先校验消息文本不为空、媒体 MIME 合法并且不能有空媒体文件。
     /// 单个媒体文件，若是视频不得超过 100MB ，其它类型的媒体文件单个不得超过 10MB ，所有媒体文件大小之和不得超过 250MB 。
@@ -115,11 +141,12 @@ impl System {
     /// 然后，若该 Agent 的 Actor 离线，则尝试启动该 Agent 的 Actor ，同一时刻一个 Agent 只能有一个在线的 Actor 。
     ///
     /// `previews` 必须与 `user_message.media_list` 等长并按位置对应，`None` 表示对应媒体没有预览。
-    pub async fn message_agent(
+    async fn message_agent_internal(
         &self,
         agent_id: &str,
         user_message: AbstractUserMessage,
         previews: Vec<Option<Vec<u8>>>,
+        async_tool_execution_id: Option<String>,
     ) -> Result<(), MessageAgentError> {
         validate_message(&user_message, &previews)?;
 
@@ -163,12 +190,36 @@ impl System {
                         &media.mime,
                     )?;
                 }
+                if let Some(async_id) = &async_tool_execution_id {
+                    let execution = entity::async_tool_execution::Entity::find_by_id(async_id)
+                        .filter(
+                            entity::async_tool_execution::Column::AgentId
+                                .eq(agent_id_for_transaction.as_str()),
+                        )
+                        .one(transaction)
+                        .await?;
+                    if execution.is_none() {
+                        return Err(MessageAgentError::AsyncToolExecutionNotFound {
+                            async_tool_execution_id: async_id.clone(),
+                        });
+                    }
+                    let delivered = entity::agent_message::Entity::find()
+                        .filter(entity::agent_message::Column::AsyncToolExecutionId.eq(async_id))
+                        .one(transaction)
+                        .await?;
+                    if delivered.is_some() {
+                        return Err(MessageAgentError::AsyncToolResultAlreadyDelivered {
+                            async_tool_execution_id: async_id.clone(),
+                        });
+                    }
+                }
 
                 let inbox = entity::agent_inbox::ActiveModel {
                     id: NotSet,
                     agent_id: Set(agent_id_for_transaction.clone()),
                     message_type: Set(AbstractMessageType::User.to_string()),
                     text: Set(Some(text)),
+                    async_tool_execution_id: Set(async_tool_execution_id),
                     created_at: Set(created_at),
                 }
                 .insert(transaction)
@@ -229,32 +280,49 @@ impl System {
                 TransactionError::Transaction(error) => error,
             })?;
 
-        let publish_result = self
-            .agent_event_hub
-            .publish(
-                &agent_id,
-                AgentEvent::NewInbox {
-                    inbox: InboxVO {
-                        id: inbox.id,
-                        agent_id: inbox.agent_id,
-                        message_type: AbstractMessageType::User,
-                        text: inbox.text,
-                        created_at: inbox.created_at,
-                        medias: media_list
-                            .into_iter()
-                            .map(|media| InboxMediaVO {
-                                id: media.id,
-                                inbox_id: media.inbox_id,
-                                position: media.position,
-                                mime: media.mime,
-                                size: media.blob.len() as u64,
-                                has_preview: media.preview_blob.is_some(),
-                            })
-                            .collect(),
+        // 异步结果的 NewInbox 与 Finished 必须处于同一个 AgentEventHub 临界区，
+        // 防止 delete_agent 在结果落库后、Finished 发布前移除事件 topic。
+        let async_tool_execution_id = inbox.async_tool_execution_id.clone();
+        let publish_result = async {
+            self.agent_event_hub
+                .publish(
+                    &agent_id,
+                    AgentEvent::NewInbox {
+                        inbox: InboxVO {
+                            id: inbox.id,
+                            agent_id: inbox.agent_id,
+                            message_type: AbstractMessageType::User,
+                            text: inbox.text,
+                            async_tool_execution_id: inbox.async_tool_execution_id,
+                            created_at: inbox.created_at,
+                            medias: media_list
+                                .into_iter()
+                                .map(|media| InboxMediaVO {
+                                    id: media.id,
+                                    inbox_id: media.inbox_id,
+                                    position: media.position,
+                                    mime: media.mime,
+                                    size: media.blob.len() as u64,
+                                    has_preview: media.preview_blob.is_some(),
+                                })
+                                .collect(),
+                        },
                     },
-                },
-            )
-            .await;
+                )
+                .await?;
+            if let Some(async_tool_execution_id) = async_tool_execution_id {
+                self.agent_event_hub
+                    .publish(
+                        &agent_id,
+                        AgentEvent::AsyncToolExecFinished {
+                            async_tool_execution_id,
+                        },
+                    )
+                    .await?;
+            }
+            Ok::<(), PublishError>(())
+        }
+        .await;
 
         if let Some(agent) = agent {
             spawn_agent_actor(self.clone(), agent_id)?;
@@ -291,6 +359,10 @@ pub enum MessageAgentError {
     AgentNotFound { agent_id: String },
     #[error("agent {agent_id} is archived")]
     AgentArchived { agent_id: String },
+    #[error("async tool execution {async_tool_execution_id} does not exist for this agent")]
+    AsyncToolExecutionNotFound { async_tool_execution_id: String },
+    #[error("async tool execution {async_tool_execution_id} already has a delivered result")]
+    AsyncToolResultAlreadyDelivered { async_tool_execution_id: String },
     #[error(transparent)]
     InvalidInputModality(#[from] ValidateInputModalityError),
     #[error(transparent)]

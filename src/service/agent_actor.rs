@@ -8,6 +8,7 @@
 //! - inbox = agent_inbox 表
 //! - message = agent_message 表
 //! - tool_execution = tool_execution 表
+//! - async_tool_execution = async_tool_execution 表
 //! - InboxRemoved = AgentEvent::InboxRemoved 枚举变体
 //! - MessageAppended = AgentEvent::MessageAppended 枚举变体
 //! - InferenceStarted = AgentEvent::InferenceStarted 枚举变体
@@ -144,8 +145,19 @@
 //!
 //!             在 tool_execution 中创建执行记录
 //!             执行工具
-//!             将 ToolResult 插入 message 中，注意 ToolResult 需要保持和 ToolCall 相同的 tool_call_id
-//!             发布 MessageAppended 事件并进入下一个循环
+//!             match 工具结果 {
+//!                 ToolExecOutcome::Sync （同步工具调用） => {
+//!                     将 ToolResult 插入 message 中，注意 ToolResult 需要保持和 ToolCall 相同的 tool_call_id
+//!                     发布 MessageAppended 事件并进入下一个循环
+//!                 }
+//!                 ToolExecOutcome::Async （异步工具调用） => {
+//!                     在 async_tool_execution 中创建一条指向该 tool_execution 的记录，表示异步工具的执行已经开始
+//!                     在同一个事务中将 ToolResult （回执）插入 message 中，注意 ToolResult 需要保持和 ToolCall 相同的 tool_call_id
+//!                     （注：在 async_tool_execution 中尚未出现记录时，异步工具与同步工具无异）
+//!                     把句柄交给 async tool supervisor 去执行异步工具
+//!                     发布 MessageAppended 事件并进入下一个循环
+//!                 }
+//!             }
 //!
 //!             if 在等待工具返回的过程中收到 Pause 命令 {
 //!                 将 actor_state 从 Running 切换为 Pausing
@@ -172,6 +184,7 @@
 //!                 进入下一个循环
 //!             }
 //!             注：这两个 if 分支只是写在后面，不代表在后面执行
+//!             注2：这两个 if 分支只针对同步工具
 //!         }
 //!     }
 //!     ToolResult => {

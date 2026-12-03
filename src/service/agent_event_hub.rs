@@ -4,7 +4,10 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::{RwLock, broadcast};
 
-use crate::types::{AbstractMessageType, ModelResponseDelta};
+use crate::{
+    service::persistence::derived::AsyncToolCallInfo,
+    types::{AbstractMessageType, ModelResponseDelta},
+};
 
 #[derive(Clone, Serialize)]
 pub struct InboxMediaVO {
@@ -22,6 +25,7 @@ pub struct InboxVO {
     pub agent_id: String,
     pub message_type: AbstractMessageType,
     pub text: Option<String>,
+    pub async_tool_execution_id: Option<String>,
     pub created_at: i64,
     pub medias: Vec<InboxMediaVO>,
 }
@@ -69,6 +73,12 @@ pub enum AgentEvent {
     InferenceFinished {
         /// 是否因异常结束；正常结束和手动停止均为 false
         is_error: bool,
+    },
+    AsyncToolExecStarted {
+        async_tool_info: AsyncToolCallInfo,
+    },
+    AsyncToolExecFinished {
+        async_tool_execution_id: String,
     },
 }
 

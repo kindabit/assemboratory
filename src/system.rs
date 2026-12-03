@@ -8,7 +8,7 @@ pub mod listen_server_event;
 pub mod message_agent;
 pub mod provider;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, TransactionError};
 use thiserror::Error;
@@ -20,6 +20,7 @@ use crate::{
         agent_actor::{AgentActorState, SpawnAgentActorError, spawn_agent_actor},
         agent_command_hub::{AgentCommandHub, CreateQueueError},
         agent_event_hub::{AgentEventHub, CreateTopicError},
+        async_tool_supervisor::{self, AsyncToolSupervisor},
         cache_heartbeat::CacheHeartbeatService,
         persistence::{self, Persistence, entity},
         provider_store::{self, ProviderStore},
@@ -36,6 +37,9 @@ pub struct System {
     persistence: Persistence,
 
     tool_store: Arc<ToolStore>,
+
+    /// 启动时先创建 System，再把持有 System clone 的监管器装入同一个共享单元。
+    async_tool_supervisor: Arc<OnceLock<AsyncToolSupervisor>>,
 
     provider_store: Arc<ProviderStore>,
 
@@ -61,12 +65,14 @@ const SAFE_SHUTDOWN_POLL_INTERVAL: std::time::Duration = std::time::Duration::fr
 
 impl System {
     pub async fn new(database_url: &str) -> Result<Self, NewError> {
+        let persistence = persistence::create_persistence(database_url)
+            .await
+            .map_err(NewError::FailToCreatePersistenceHandle)?;
         let system = Self {
             locks: SystemLocks::new(),
-            persistence: persistence::create_persistence(database_url)
-                .await
-                .map_err(NewError::FailToCreatePersistenceHandle)?,
+            persistence,
             tool_store: Arc::new(tool_store::create_tool_store()),
+            async_tool_supervisor: Arc::new(OnceLock::new()),
             provider_store: Arc::new(provider_store::create_provider_store()),
             agent_command_hub: Arc::new(AgentCommandHub::new()),
             agent_event_hub: Arc::new(AgentEventHub::new()),
@@ -76,6 +82,13 @@ impl System {
             safe_shutdown_signal: CancellationToken::new(),
             shutdown_complete: Arc::new(Mutex::new(false)),
         };
+        assert!(
+            system
+                .async_tool_supervisor
+                .set(AsyncToolSupervisor::new(system.clone()))
+                .is_ok(),
+            "async tool supervisor must only be initialized once"
+        );
         let agents = system
             .persistence
             .transaction(async |transaction| entity::agent::Entity::find().all(transaction).await)
@@ -158,6 +171,12 @@ impl System {
                 })?;
         }
 
+        // 先为上次 shutdown 中止的异步工具补齐结果，再恢复常规 Actor。
+        system
+            .async_tool_supervisor()
+            .recover()
+            .await
+            .map_err(NewError::FailToRecoverAsyncTools)?;
         for agent in agents_to_recover {
             spawn_agent_actor(system.clone(), agent.id).map_err(NewError::FailToSpawnAgentActor)?;
         }
@@ -175,6 +194,12 @@ impl System {
 
     pub(crate) fn tool_store(&self) -> &ToolStore {
         &self.tool_store
+    }
+
+    pub(crate) fn async_tool_supervisor(&self) -> &AsyncToolSupervisor {
+        self.async_tool_supervisor
+            .get()
+            .expect("async tool supervisor is initialized during System::new")
     }
 
     pub(crate) fn provider_store(&self) -> &ProviderStore {
@@ -268,6 +293,8 @@ impl System {
 
         // 先取消并等待巡检，避免关闭数据库后仍有保活请求访问 System。
         self.cache_heartbeat.shutdown().await;
+        // 中止异步工具且不投递结果；其 Shell 进程树由工具 Future 的 Drop 清理。
+        self.async_tool_supervisor().shutdown().await;
         self.agent_command_hub.clear_all().await;
         self.agent_event_hub.close_all().await;
         if let Err(error) = self.persistence.close().await {
@@ -382,6 +409,8 @@ pub enum NewError {
     FailToLoadAgents(sea_orm::DbErr),
     #[error(transparent)]
     FailToClearAgentError(sea_orm::DbErr),
+    #[error(transparent)]
+    FailToRecoverAsyncTools(async_tool_supervisor::RecoverError),
     #[error(transparent)]
     FailToCreateAgentEventTopic(CreateTopicError),
     #[error(transparent)]

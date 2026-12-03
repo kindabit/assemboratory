@@ -204,10 +204,22 @@ pub struct Message {
     pub medias: Vec<Media>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AsyncToolCallInfo {
+    pub async_tool_execution_id: String,
+    pub tool_execution_id: String,
+    pub agent_id: String,
+    pub call_message_id: i64,
+    pub tool_name: String,
+    pub tool_parameter: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentSnapshot {
     pub message: Vec<Message>,
     pub inbox: Vec<Message>,
+    #[serde(rename = "asyncToolCalls", default)]
+    pub async_tool_calls: Vec<AsyncToolCallInfo>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -261,6 +273,8 @@ pub enum AgentEvent {
     InferenceStarted,
     ModelDelta { delta: ModelDelta },
     InferenceFinished { is_error: bool },
+    AsyncToolExecStarted { async_tool_info: AsyncToolCallInfo },
+    AsyncToolExecFinished { async_tool_execution_id: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -328,6 +328,20 @@ pub async fn command_agent(agent_id: &str, command: AgentCommand) -> Result<(), 
     .await
 }
 
+pub async fn cancel_async_tool(
+    agent_id: &str,
+    async_tool_execution_id: &str,
+) -> Result<(), ApiError> {
+    post_mutation_unit(
+        "/agent/cancel-async-tool",
+        &serde_json::json!({
+            "agent_id": agent_id,
+            "async_tool_execution_id": async_tool_execution_id,
+        }),
+    )
+    .await
+}
+
 pub async fn message_agent(
     agent_id: &str,
     text: &str,

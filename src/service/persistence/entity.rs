@@ -167,9 +167,17 @@ pub mod agent_inbox {
         pub agent_id: String,
         pub message_type: String,
         pub text: Option<String>,
+        #[sea_orm(unique)]
+        pub async_tool_execution_id: Option<String>,
         pub created_at: i64,
         #[sea_orm(belongs_to, from = "agent_id", to = "id")]
         pub agent: BelongsTo<super::agent::Entity>,
+        #[sea_orm(
+            belongs_to,
+            from = "(async_tool_execution_id, agent_id)",
+            to = "(id, agent_id)"
+        )]
+        pub async_tool_execution: BelongsTo<Option<super::async_tool_execution::Entity>>,
         #[sea_orm(has_many)]
         pub media: HasMany<super::agent_inbox_media::Entity>,
     }
@@ -279,6 +287,8 @@ pub mod async_tool_execution {
         pub tool_execution: BelongsTo<super::tool_execution::Entity>,
         #[sea_orm(has_one)]
         pub agent_message: HasOne<super::agent_message::Entity>,
+        #[sea_orm(has_one)]
+        pub agent_inbox: HasOne<super::agent_inbox::Entity>,
     }
 
     impl ActiveModelBehavior for ActiveModel {}

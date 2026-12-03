@@ -105,3 +105,13 @@ impl From<entity::agent_preset::Model> for AgentPresetSanitized {
         }
     }
 }
+
+#[derive(Clone, Serialize)]
+pub struct AsyncToolCallInfo {
+    pub async_tool_execution_id: String,
+    pub tool_execution_id: String,
+    pub agent_id: String,
+    pub call_message_id: i64,
+    pub tool_name: String,
+    pub tool_parameter: String,
+}

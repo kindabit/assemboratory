@@ -177,6 +177,7 @@ async fn heartbeat_claim_is_atomic_and_ignores_actor_state_and_inbox() {
                 agent_id: Set("heartbeat-claim".to_owned()),
                 message_type: Set(AbstractMessageType::User.to_string()),
                 text: Set(Some("pending user message".to_owned())),
+                async_tool_execution_id: Set(None),
                 created_at: Set(0),
             }
             .insert(transaction)
