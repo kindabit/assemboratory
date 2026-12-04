@@ -336,6 +336,7 @@ impl Conversation {
                 }
                 self.schedule_scroll();
             }
+            AgentEvent::FinalOutput => {}
         }
     }
 

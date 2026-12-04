@@ -6,7 +6,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     System,
-    service::tool_store::{RawToolResult, ToolDefinition, ToolExecOutcome, text_result},
+    service::tool_store::{
+        RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, text_error,
+    },
 };
 
 const MAX_DISPLAYED_OUTPUT_LINES: usize = 100;
@@ -105,6 +107,11 @@ pub(super) fn shell(shells: &[ShellSpec]) -> ToolDefinition {
                 "is_async": {
                     "type": "boolean",
                     "description": "是否异步执行；异步结果会在完成后作为新的用户消息返回"
+                },
+                "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "异步调用标题；is_async 为 true 时必填"
                 }
             },
             "required": ["shell", "command", "is_async"],
@@ -114,14 +121,17 @@ pub(super) fn shell(shells: &[ShellSpec]) -> ToolDefinition {
     }
 }
 
-fn exec(system: System, parameters: Value, cancel: CancellationToken) -> ToolExecOutcome {
+fn exec(
+    system: System,
+    _agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecOutcome {
     match prepare(system, parameters) {
         Ok((spec, command, true)) => ToolExecOutcome::Async {
+            title: String::new(),
             receipt: RawToolResult {
-                text: format!(
-                    "Shell 工具已异步启动（shell: {}），最终结果将作为新的用户消息返回。",
-                    spec.name
-                ),
+                text: String::new(),
                 media_list: Vec::new(),
             },
             task: Box::pin(run_shell(spec, command, cancel)),
@@ -129,53 +139,55 @@ fn exec(system: System, parameters: Value, cancel: CancellationToken) -> ToolExe
         Ok((spec, command, false)) => {
             ToolExecOutcome::Sync(Box::pin(run_shell(spec, command, cancel)))
         }
-        Err(result) => ToolExecOutcome::Sync(Box::pin(async move { Some(result) })),
+        Err(error) => ToolExecOutcome::Sync(Box::pin(async move { text_error(error) })),
     }
 }
 
-fn prepare(system: System, parameters: Value) -> Result<(ShellSpec, String, bool), RawToolResult> {
-    let error = |text: String| RawToolResult {
-        text,
-        media_list: Vec::new(),
-    };
+fn prepare(system: System, parameters: Value) -> Result<(ShellSpec, String, bool), String> {
     let Some(parameters) = parameters.as_object() else {
-        return Err(error("参数非法，工具参数必须是 JSON 对象".to_owned()));
+        return Err("参数非法，工具参数必须是 JSON 对象".to_owned());
     };
     if let Some(name) = parameters
         .keys()
-        .find(|name| !matches!(name.as_str(), "shell" | "command" | "is_async"))
+        .find(|name| !matches!(name.as_str(), "shell" | "command" | "is_async" | "title"))
     {
-        return Err(error(format!("参数 {name} 非法，不支持该参数")));
+        return Err(format!("参数 {name} 非法，不支持该参数"));
     }
     let shell_name = match parameters.get("shell") {
         Some(Value::String(shell)) if !shell.is_empty() => shell,
-        _ => return Err(error("参数 shell 非法，shell 必须是非空字符串".to_owned())),
+        _ => return Err("参数 shell 非法，shell 必须是非空字符串".to_owned()),
     };
     let command = match parameters.get("command") {
         Some(Value::String(command)) => command.clone(),
-        _ => return Err(error("参数 command 非法，command 必须是字符串".to_owned())),
+        _ => return Err("参数 command 非法，command 必须是字符串".to_owned()),
     };
     let is_async = match parameters.get("is_async") {
         Some(Value::Bool(is_async)) => *is_async,
         _ => {
-            return Err(error(
-                "参数 is_async 非法，is_async 必须是布尔值".to_owned(),
-            ));
+            return Err("参数 is_async 非法，is_async 必须是布尔值".to_owned());
         }
     };
+    match parameters.get("title") {
+        Some(Value::String(title)) if !title.trim().is_empty() && !title.contains(['\r', '\n']) => {
+        }
+        None if !is_async => {}
+        Some(_) => {
+            return Err(
+                "参数 title 非法，title 必须是不含换行的非空字符串；异步调用必须提供 title"
+                    .to_owned(),
+            );
+        }
+        None => return Err("参数 title 非法，异步调用必须提供 title".to_owned()),
+    }
     let Some(spec) = system.tool_store().shell_spec(shell_name) else {
-        return Err(error(format!(
+        return Err(format!(
             "参数 shell 非法，未检测到名为 {shell_name} 的可用 Shell"
-        )));
+        ));
     };
     Ok((spec, command, is_async))
 }
 
-async fn run_shell(
-    spec: ShellSpec,
-    command: String,
-    cancel: CancellationToken,
-) -> Option<RawToolResult> {
+async fn run_shell(spec: ShellSpec, command: String, cancel: CancellationToken) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -262,13 +274,13 @@ async fn run_shell(
     }
 
     match build_shell_result(&stdout, &stderr).await {
-        Ok(result) => Some(result),
+        Ok(result) => Some(Ok(result)),
         Err(error) => shell_error(error),
     }
 }
 
-fn shell_error(error: String) -> Option<RawToolResult> {
-    text_result(format!("shell 工具执行失败，以下是错误信息：{error}"))
+fn shell_error(error: String) -> ToolExecResult {
+    text_error(error)
 }
 
 async fn build_shell_result(stdout: &[u8], stderr: &[u8]) -> Result<RawToolResult, String> {
@@ -583,6 +595,7 @@ mod tests {
             };
             let result = run_shell(spec.clone(), command.to_owned(), CancellationToken::new())
                 .await
+                .unwrap()
                 .unwrap();
             assert!(
                 result.text.starts_with("标准输出："),
@@ -649,7 +662,12 @@ mod tests {
                 let result = task.await.unwrap();
                 panic!(
                     "descendant process did not start; Shell result: {}",
-                    result.map(|result| result.text).unwrap_or_default()
+                    result
+                        .map(|result| match result {
+                            Ok(result) => result.text,
+                            Err(error) => error,
+                        })
+                        .unwrap_or_default()
                 );
             }
             panic!("descendant process did not start");
@@ -665,6 +683,30 @@ mod tests {
             !survived.exists(),
             "a descendant process survived Shell cancellation"
         );
+    }
+
+    #[tokio::test]
+    async fn prepare_requires_a_single_line_title_only_for_async_shells() {
+        let Some(spec) = detect_shells().into_iter().next() else {
+            return;
+        };
+        let system = System::new("sqlite::memory:").await.unwrap();
+        let base = json!({
+            "shell": spec.name.clone(),
+            "command": "echo test",
+            "is_async": false
+        });
+        assert!(prepare(system.clone(), base).is_ok());
+        let mut asynchronous = json!({
+            "shell": spec.name.clone(),
+            "command": "echo test",
+            "is_async": true
+        });
+        assert!(prepare(system.clone(), asynchronous.clone()).is_err());
+        asynchronous["title"] = Value::String("bad\ntitle".to_owned());
+        assert!(prepare(system.clone(), asynchronous.clone()).is_err());
+        asynchronous["title"] = Value::String("test title".to_owned());
+        assert!(prepare(system, asynchronous).is_ok());
     }
 
     #[tokio::test]

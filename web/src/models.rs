@@ -118,6 +118,8 @@ impl Default for NetworkParameter {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
     pub name: String,
     pub provider_id: String,
     pub model_id: String,
@@ -278,6 +280,7 @@ pub enum AgentEvent {
     InferenceFinished { is_error: bool },
     AsyncToolExecStarted { async_tool_info: AsyncToolCallInfo },
     AsyncToolExecFinished { async_tool_execution_id: String },
+    FinalOutput,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -331,6 +334,9 @@ mod tests {
 
     #[test]
     fn agent_event_matches_backend_externally_tagged_json() {
+        let event: AgentEvent = serde_json::from_value(json!("FinalOutput")).unwrap();
+        assert!(matches!(event, AgentEvent::FinalOutput));
+
         let event: AgentEvent = serde_json::from_value(json!({
             "ModelDelta": { "delta": { "Output": { "text": "hello" } } }
         }))

@@ -81,6 +81,8 @@ pub enum AgentEvent {
     AsyncToolExecFinished {
         async_tool_execution_id: String,
     },
+    /// Agent 在最终 Output 已落库且没有更多待处理 User 后自然结束本轮工作。
+    FinalOutput,
 }
 
 const TOPIC_CAPACITY: usize = 1024;

@@ -7,6 +7,8 @@ pub mod agent {
     pub struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
         pub id: String,
+        #[sea_orm(indexed)]
+        pub parent_id: Option<String>,
         pub name: String,
         pub provider_id: String,
         pub model_id: String,

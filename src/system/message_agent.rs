@@ -122,10 +122,13 @@ impl System {
         previews: Vec<Option<Vec<u8>>>,
     ) -> Result<(), MessageAgentError> {
         let AbstractUserMessage { text, media_list } = user_message;
+        if text.is_empty() {
+            return Err(MessageAgentError::EmptyText);
+        }
         self.message_agent_internal(
             agent_id,
             IncomingMessage {
-                text,
+                text: crate::service::prompt::fill_user_real(&text),
                 media_list,
                 previews,
                 async_tool_execution_id: None,
@@ -133,6 +136,54 @@ impl System {
             },
         )
         .await
+        .map(|_| ())
+    }
+
+    /// 从父 Agent 向直接子 Agent 投递提示词，并以来源标记包装正文。
+    /// 如果子 Agent 已在线，提示词只进入 inbox，不改变 Pause/Stop 等用户控制状态；
+    /// 如果子 Agent 离线，则正常启动 Actor。返回本次提示词的 inbox ID，供调用者界定事件轮次。
+    pub async fn message_child_agent(
+        &self,
+        parent_agent_id: &str,
+        child_agent_id: &str,
+        prompt: &str,
+    ) -> Result<i64, MessageChildAgentError> {
+        if prompt.trim().is_empty() {
+            return Err(MessageChildAgentError::EmptyPrompt);
+        }
+        let neighbourhood = self.list_closed_neighbourhood(parent_agent_id).await?;
+        if neighbourhood.agent.archived {
+            return Err(MessageChildAgentError::ParentAgentArchived {
+                agent_id: parent_agent_id.to_owned(),
+            });
+        }
+        if !neighbourhood
+            .children
+            .iter()
+            .any(|child| child.id == child_agent_id)
+        {
+            return Err(MessageChildAgentError::NotDirectChild {
+                parent_agent_id: parent_agent_id.to_owned(),
+                child_agent_id: child_agent_id.to_owned(),
+            });
+        }
+        let inbox_id = self
+            .message_agent_internal(
+                child_agent_id,
+                IncomingMessage {
+                    text: crate::service::prompt::fill_user_agent(
+                        "上级",
+                        &neighbourhood.agent.name,
+                        prompt,
+                    ),
+                    media_list: Vec::new(),
+                    previews: Vec::new(),
+                    async_tool_execution_id: None,
+                    cut_in: false,
+                },
+            )
+            .await?;
+        Ok(inbox_id)
     }
 
     /// 发送异步工具执行结果，以 User 消息的形式发送并插队，支持文本、媒体和预览。
@@ -155,6 +206,7 @@ impl System {
             },
         )
         .await
+        .map(|_| ())
     }
 
     /// 向指定 Agent 的 inbox 写入 User 消息，兼顾异步工具调用结果的投递。
@@ -171,7 +223,7 @@ impl System {
         &self,
         agent_id: &str,
         message: IncomingMessage,
-    ) -> Result<(), MessageAgentError> {
+    ) -> Result<i64, MessageAgentError> {
         let IncomingMessage {
             text,
             media_list,
@@ -313,6 +365,7 @@ impl System {
 
         // 异步结果的 NewInbox 与 Finished 必须处于同一个 AgentEventHub 临界区，
         // 防止 delete_agent 在结果落库后、Finished 发布前移除事件 topic。
+        let inbox_id = inbox.id;
         let async_tool_execution_id = inbox.async_tool_execution_id.clone();
         let publish_result = async {
             self.agent_event_hub
@@ -365,7 +418,7 @@ impl System {
 
         // 即使发布 inbox 事件失败，也已经完成必要的 Actor 启动，避免 actor_running 被永久占用。
         publish_result?;
-        Ok(())
+        Ok(inbox_id)
     }
 
     /// 将仍在 inbox 中的用户消息标记为插队；重复调用是幂等的。
@@ -398,6 +451,23 @@ impl System {
                 TransactionError::Transaction(error) => error,
             })
     }
+}
+
+#[derive(Error, Debug)]
+pub enum MessageChildAgentError {
+    #[error("child agent prompt must not be empty")]
+    EmptyPrompt,
+    #[error("parent agent {agent_id} is archived")]
+    ParentAgentArchived { agent_id: String },
+    #[error("agent {child_agent_id} is not a direct child of agent {parent_agent_id}")]
+    NotDirectChild {
+        parent_agent_id: String,
+        child_agent_id: String,
+    },
+    #[error(transparent)]
+    ListClosedNeighbourhood(#[from] crate::system::agent::ListClosedNeighbourhoodError),
+    #[error(transparent)]
+    MessageAgent(#[from] MessageAgentError),
 }
 
 #[derive(Error, Debug)]
@@ -485,6 +555,7 @@ mod tests {
             .transaction(async |transaction| {
                 entity::agent::ActiveModel {
                     id: Set("agent".to_owned()),
+                    parent_id: Set(None),
                     name: Set("test agent".to_owned()),
                     provider_id: Set("commandcode".to_owned()),
                     model_id: Set("deepseek/deepseek-v4.1-flash".to_owned()),
@@ -525,6 +596,37 @@ mod tests {
         (directory, system)
     }
 
+    async fn insert_test_preset(system: &System) {
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent_preset::ActiveModel {
+                    name: Set("test preset".to_owned()),
+                    description: Set(String::new()),
+                    provider_id: Set("unused".to_owned()),
+                    model_id: Set("unused".to_owned()),
+                    format: Set(Format::OpenAIChatCompletions.to_string()),
+                    preset: Set(Preset::Off.to_string()),
+                    network_parameter: Set(serde_json::json!({
+                        "connection_timeout": 1000,
+                        "streaming_first_token_timeout": 1000,
+                        "streaming_sse_timeout": 1000,
+                        "non_streaming_response_timeout": 1000
+                    })),
+                    network_error_retry: Set(0),
+                    server_error_retry: Set(0),
+                    malformed_output_retry: Set(0),
+                    cache_heartbeat_interval: Set(0),
+                    cache_heartbeat_minimal_context: Set(0),
+                    key_ref: Set("unused".to_owned()),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+    }
+
     fn webp_preview() -> Vec<u8> {
         b"RIFF\x04\x00\x00\x00WEBP".to_vec()
     }
@@ -546,6 +648,62 @@ mod tests {
             })
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn child_command_queues_prompt_without_overriding_user_pause() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        insert_test_preset(&system).await;
+        let parent = system.create_agent("parent", "test preset").await.unwrap();
+        let child = system
+            .create_child_agent(&parent.id, "child", "test preset")
+            .await
+            .unwrap();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set(child.id.clone()),
+                    actor_running: Set(true),
+                    actor_state: Set(AgentActorState::Paused.to_string()),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+
+        let inbox_id = system
+            .message_child_agent(&parent.id, &child.id, "new work")
+            .await
+            .unwrap();
+        let (inbox, stored_child) = system
+            .persistence()
+            .transaction(async |transaction| {
+                let inbox = entity::agent_inbox::Entity::find_by_id(inbox_id)
+                    .one(transaction)
+                    .await?
+                    .unwrap();
+                let child = entity::agent::Entity::find_by_id(child.id.clone())
+                    .one(transaction)
+                    .await?
+                    .unwrap();
+                Ok::<_, sea_orm::DbErr>((inbox, child))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            inbox.text.as_deref(),
+            Some("（智能体：上级/parent）\nnew work")
+        );
+        assert!(stored_child.actor_running);
+        assert_eq!(
+            stored_child.actor_state,
+            AgentActorState::Paused.to_string()
+        );
+        let queue = system.agent_command_hub().queue(&child.id).await.unwrap();
+        assert!(queue.try_recv().await.is_empty());
     }
 
     #[tokio::test]

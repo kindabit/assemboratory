@@ -430,7 +430,15 @@ async fn every_system_interface_is_available_over_http() {
         Some(json!({ "agent_id": agent_id })),
     )
     .await;
-    assert!(empty_snapshot["message"].as_array().unwrap().is_empty());
+    let messages = empty_snapshot["message"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["message_type"], "System");
+    assert!(
+        messages[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Assemboratory")
+    );
     assert!(empty_snapshot["inbox"].as_array().unwrap().is_empty());
     assert!(
         empty_snapshot["asyncToolCalls"]

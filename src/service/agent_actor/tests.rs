@@ -12,7 +12,7 @@ use crate::{
         persistence::entity,
         provider,
         provider_store::types::{Format, Preset},
-        tool_store::{RawToolResult, ToolStoreExecuteError},
+        tool_store::{RawToolResult, ToolExecResult, ToolStoreExecuteError},
     },
     system::System,
     types::{
@@ -64,6 +64,7 @@ async fn system_with_agent(agent_id: &str) -> System {
         .transaction(async |transaction| {
             entity::agent::ActiveModel {
                 id: Set(agent_id.clone()),
+                parent_id: Set(None),
                 name: Set("test agent".to_owned()),
                 provider_id: Set("unused".to_owned()),
                 model_id: Set("unused".to_owned()),
@@ -130,7 +131,8 @@ fn shell_arguments(system: &System, long_running: bool) -> Option<String> {
         serde_json::json!({
             "shell": shell,
             "command": command,
-            "is_async": true
+            "is_async": true,
+            "title": "test async shell"
         })
         .to_string(),
     )
@@ -413,11 +415,9 @@ async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
     );
     assert_eq!(result.tool_call_id.as_deref(), Some("call-invalid-json"));
     assert!(
-        result
-            .text
-            .as_deref()
-            .unwrap()
-            .starts_with("工具参数非法，必须是有效的 JSON：")
+        result.text.as_deref().unwrap().starts_with(
+            "（工具执行失败：read_local_text_file）\n工具参数非法，必须是有效的 JSON："
+        )
     );
     let AgentEvent::MessageAppended { message } = events.try_recv().unwrap() else {
         panic!("expected a message appended event");
@@ -429,6 +429,7 @@ async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
 #[tokio::test]
 async fn actor_without_work_releases_the_agent() {
     let system = system_with_agent("idle").await;
+    let mut events = system.agent_event_hub().subscribe("idle").await.unwrap();
     run_agent_actor(system.clone(), "idle".to_owned())
         .await
         .unwrap();
@@ -437,6 +438,42 @@ async fn actor_without_work_releases_the_agent() {
     assert!(!agent.actor_running);
     assert_eq!(agent.actor_state, AgentActorState::NoActor.to_string());
     assert_eq!(agent.error, None);
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn final_output_is_published_once_after_a_natural_output_finish() {
+    let system = system_with_agent("final-output").await;
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("final-output".to_owned()),
+                message_type: Set(AbstractMessageType::Output.to_string()),
+                text: Set(Some("finished".to_owned())),
+                tool_call_id: Set(None),
+                tool_name: Set(None),
+                tool_arguments: Set(None),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let mut events = system
+        .agent_event_hub()
+        .subscribe("final-output")
+        .await
+        .unwrap();
+
+    run_agent_actor(system.clone(), "final-output".to_owned())
+        .await
+        .unwrap();
+    assert!(matches!(events.try_recv(), Ok(AgentEvent::FinalOutput)));
+    assert!(events.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -620,7 +657,7 @@ async fn cut_in_policy_ignores_regular_users_then_moves_the_whole_ordered_batch(
     assert_eq!(messages[0].text.as_deref(), Some("passive"));
     assert_eq!(messages[0].created_at, passive.created_at);
     assert_eq!(messages[0].message_type, "System");
-    assert_eq!(messages[1].text.as_deref(), Some("regular"));
+    assert_eq!(messages[1].text.as_deref(), Some("（真实用户）\nregular"));
     assert_eq!(messages[1].message_type, "User");
 }
 
@@ -727,7 +764,7 @@ async fn final_actor_check_ignores_system_inbox() {
         .await
         .unwrap();
     assert!(
-        finish_actor_if_inbox_empty(&passive, "passive-system")
+        finish_actor_if_inbox_empty(&passive, "passive-system", false)
             .await
             .unwrap()
     );
@@ -836,7 +873,10 @@ async fn async_shell_returns_receipt_then_delivers_final_result() {
     let messages = stored_messages(&system, "async-tool").await;
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[1].message_type, "ToolResult");
-    assert!(messages[1].text.as_deref().unwrap().contains("异步启动"));
+    assert_eq!(
+        messages[1].text.as_deref(),
+        Some("工具已开始执行，执行结果将在未来以 user 消息的形式返回给你")
+    );
     assert_eq!(messages[1].async_tool_execution_id, None);
     let execution = system
         .persistence()
@@ -975,7 +1015,10 @@ async fn async_shell_can_be_cancelled_by_user() {
     assert_eq!(inbox.message_type, "User");
 
     assert!(inbox.cut_in);
-    assert!(inbox.text.unwrap().contains("已被用户取消"));
+    assert_eq!(
+        inbox.text.as_deref(),
+        Some("（异步工具）\n（工具被取消：shell/test async shell）")
+    );
     assert!(
         system
             .get_agent_snapshot("cancel-async-tool")
@@ -1078,7 +1121,7 @@ async fn recovery_delivers_interrupted_async_result_and_preserves_its_id() {
                 text: Set(None),
                 tool_call_id: Set(Some("recover-async-call".to_owned())),
                 tool_name: Set(Some("shell".to_owned())),
-                tool_arguments: Set(Some("{\"shell\":\"sh\"}".to_owned())),
+                tool_arguments: Set(Some("{\"shell\":\"sh\",\"title\":\"recover\"}".to_owned())),
                 async_tool_execution_id: Set(None),
                 created_at: Set(0),
             }
@@ -1127,7 +1170,7 @@ async fn recovery_delivers_interrupted_async_result_and_preserves_its_id() {
     let text = inbox.text.unwrap();
     assert!(text.contains("异常、被中断"));
     assert!(text.contains("shell"));
-    assert!(text.contains("{\"shell\":\"sh\"}"));
+    assert!(text.starts_with("（异步工具）\n（工具执行失败：shell/recover）\n"));
     assert!(
         move_inbox_if_user_exists(&system, "recover-async-tool", InboxMovePolicy::AnyUser,)
             .await
@@ -1631,7 +1674,10 @@ async fn residual_pause_survives_respawn_and_resume_merges_inbox() {
     assert!(!terminal.actor_running);
     let messages = stored_messages(&system, "residual").await;
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text.as_deref(), Some("wait for resume"));
+    assert_eq!(
+        messages[0].text.as_deref(),
+        Some("（真实用户）\nwait for resume")
+    );
 }
 
 #[tokio::test]
@@ -1773,7 +1819,7 @@ async fn tool_pause_can_resume_and_complete_normally() {
     let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
     let tool_future = async move {
         let result = result_receiver.await.unwrap();
-        Ok::<Option<RawToolResult>, ToolStoreExecuteError>(Some(result))
+        Ok::<ToolExecResult, ToolStoreExecuteError>(Some(Ok(result)))
     };
     let task_system = system.clone();
     let task = tokio::spawn(async move {
@@ -1782,6 +1828,8 @@ async fn tool_pause_can_resume_and_complete_normally() {
             "tool-resume",
             &command_queue,
             "call-resume".to_owned(),
+            "read_local_text_file".to_owned(),
+            None,
             cancellation,
             tool_future,
         )
@@ -1803,7 +1851,10 @@ async fn tool_pause_can_resume_and_complete_normally() {
     assert_eq!(task.await.unwrap().unwrap(), AgentActorState::Running);
     let messages = stored_messages(&system, "tool-resume").await;
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].text.as_deref(), Some("actual result"));
+    assert_eq!(
+        messages[0].text.as_deref(),
+        Some("（工具执行成功：read_local_text_file）\nactual result")
+    );
 }
 
 #[tokio::test]
@@ -1814,7 +1865,7 @@ async fn tool_pause_can_upgrade_to_stop_with_one_unknown_result() {
     let tool_cancellation = cancellation.clone();
     let tool_future = async move {
         tool_cancellation.cancelled().await;
-        Ok::<Option<RawToolResult>, ToolStoreExecuteError>(None)
+        Ok::<ToolExecResult, ToolStoreExecuteError>(None)
     };
     let task_system = system.clone();
     let task = tokio::spawn(async move {
@@ -1823,6 +1874,8 @@ async fn tool_pause_can_upgrade_to_stop_with_one_unknown_result() {
             "tool-stop",
             &command_queue,
             "call-stop".to_owned(),
+            "read_local_text_file".to_owned(),
+            None,
             cancellation,
             tool_future,
         )
@@ -1838,6 +1891,6 @@ async fn tool_pause_can_upgrade_to_stop_with_one_unknown_result() {
     assert_eq!(messages[0].tool_call_id.as_deref(), Some("call-stop"));
     assert_eq!(
         messages[0].text.as_deref(),
-        Some("工具执行异常，结果未知，副作用未知")
+        Some("（工具被取消：read_local_text_file）")
     );
 }

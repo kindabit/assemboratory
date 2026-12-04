@@ -12,6 +12,7 @@ use crate::{
 #[derive(Clone, Serialize)]
 pub struct AgentSanitized {
     pub id: String,
+    pub parent_id: Option<String>,
     pub name: String,
     pub provider_id: String,
     pub model_id: String,
@@ -38,6 +39,7 @@ impl From<entity::agent::Model> for AgentSanitized {
     fn from(model: entity::agent::Model) -> Self {
         Self {
             id: model.id,
+            parent_id: model.parent_id,
             name: model.name,
             provider_id: model.provider_id,
             model_id: model.model_id,

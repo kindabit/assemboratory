@@ -28,7 +28,7 @@ use crate::{
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
-    types::{AbstractMessageType, NetworkParameter},
+    types::{AbstractMessageType, ClosedNeighbourhood, NetworkParameter, neighbourhood_models},
 };
 
 async fn has_active_async_tool(
@@ -80,11 +80,33 @@ pub struct ConfigAgentParameter {
 }
 
 impl System {
-    /// 使用指定 Agent Preset 创建 Agent
+    /// 使用指定 Agent Preset 创建根 Agent 并设置系统提示词。
     ///
     /// agent_name 和 agent_preset_name 会先 trim ，且不能为空。
+    /// agent_name 在闭邻域内不能重复
     pub async fn create_agent(
         &self,
+        agent_name: &str,
+        agent_preset_name: &str,
+    ) -> Result<AgentSanitized, CreateAgentError> {
+        self.create_agent_with_parent(None, agent_name, agent_preset_name)
+            .await
+    }
+
+    /// 使用指定 Agent Preset 创建直接子 Agent，并在创建事务内校验闭邻域名称唯一性。
+    pub async fn create_child_agent(
+        &self,
+        parent_agent_id: &str,
+        agent_name: &str,
+        agent_preset_name: &str,
+    ) -> Result<AgentSanitized, CreateAgentError> {
+        self.create_agent_with_parent(Some(parent_agent_id), agent_name, agent_preset_name)
+            .await
+    }
+
+    async fn create_agent_with_parent(
+        &self,
+        parent_agent_id: Option<&str>,
         agent_name: &str,
         agent_preset_name: &str,
     ) -> Result<AgentSanitized, CreateAgentError> {
@@ -92,20 +114,27 @@ impl System {
         if agent_name.is_empty() {
             return Err(CreateAgentError::EmptyAgentName);
         }
+        if agent_name.contains(['\r', '\n']) {
+            return Err(CreateAgentError::MultilineAgentName);
+        }
         let agent_preset_name = agent_preset_name.trim();
         if agent_preset_name.is_empty() {
             return Err(CreateAgentError::EmptyAgentPresetName);
         }
 
-        // 与 Preset 删除互斥，避免预设的 Key 在 Agent 写入前被删除。
-        // 同时保证服务器事件的发布顺序与相关数据库事务的提交顺序一致。
-        let _locks = self
-            .locks
-            .acquire_locks([
-                SystemLockRequest::SecretStoreTransaction,
-                SystemLockRequest::ServerEventHub,
-            ])
-            .await;
+        // ServerEventHub 同时串行化根 Agent 与子 Agent 的创建，避免并发创建绕过重名校验。
+        // 子 Agent 创建还锁定父 Agent，防止父 Agent 在创建过程中被删除。
+        let mut lock_requests = vec![
+            SystemLockRequest::SecretStoreTransaction,
+            SystemLockRequest::ServerEventHub,
+        ];
+        if let Some(parent_agent_id) = parent_agent_id {
+            lock_requests.push(SystemLockRequest::AgentTransaction {
+                agent_id: parent_agent_id.to_owned(),
+            });
+        }
+        let _locks = self.locks.acquire_locks(lock_requests).await;
+        let parent_agent_id = parent_agent_id.map(str::to_owned);
         let agent_name = agent_name.to_owned();
         let agent_preset_name = agent_preset_name.to_owned();
         let id = uuid::Uuid::new_v4().to_string();
@@ -114,6 +143,48 @@ impl System {
         let model = self
             .persistence
             .transaction(async |transaction| {
+                let agents = entity::agent::Entity::find().all(transaction).await?;
+                if let Some(parent_agent_id) = &parent_agent_id {
+                    let parent = agents
+                        .iter()
+                        .find(|agent| &agent.id == parent_agent_id)
+                        .ok_or_else(|| CreateAgentError::ParentAgentNotFound {
+                            agent_id: parent_agent_id.clone(),
+                        })?;
+                    if parent.archived {
+                        return Err(CreateAgentError::ParentAgentArchived {
+                            agent_id: parent_agent_id.clone(),
+                        });
+                    }
+                    let neighbourhood = neighbourhood_models(&agents, parent_agent_id)
+                        .expect("the parent was just loaded");
+                    if neighbourhood.contains_name(&agent_name) {
+                        return Err(CreateAgentError::DuplicateAgentName {
+                            name: agent_name.clone(),
+                        });
+                    }
+                } else {
+                    // 新根 Agent 会进入每个根 Agent 的闭邻域，因此也不能与任何根 Agent 的
+                    // 直接子级重名，否则那个根 Agent 的平级集合和下级集合会相交。
+                    let root_ids: std::collections::HashSet<_> = agents
+                        .iter()
+                        .filter(|agent| agent.parent_id.is_none())
+                        .map(|agent| agent.id.as_str())
+                        .collect();
+                    if agents.iter().any(|agent| {
+                        agent.name == agent_name
+                            && (agent.parent_id.is_none()
+                                || agent
+                                    .parent_id
+                                    .as_deref()
+                                    .is_some_and(|parent_id| root_ids.contains(parent_id)))
+                    }) {
+                        return Err(CreateAgentError::DuplicateAgentName {
+                            name: agent_name.clone(),
+                        });
+                    }
+                }
+
                 let preset = entity::agent_preset::Entity::find_by_id(agent_preset_name.as_str())
                     .one(transaction)
                     .await?
@@ -121,8 +192,9 @@ impl System {
                         name: agent_preset_name.clone(),
                     })?;
 
-                entity::agent::ActiveModel {
+                let model = entity::agent::ActiveModel {
                     id: Set(id),
+                    parent_id: Set(parent_agent_id),
                     name: Set(agent_name),
                     provider_id: Set(preset.provider_id),
                     model_id: Set(preset.model_id),
@@ -147,7 +219,25 @@ impl System {
                 }
                 .insert(transaction)
                 .await
-                .map_err(CreateAgentError::FailToAccessDatabase)
+                .map_err(CreateAgentError::FailToAccessDatabase)?;
+
+                entity::agent_message::ActiveModel {
+                    id: NotSet,
+                    agent_id: Set(model.id.clone()),
+                    message_type: Set(AbstractMessageType::System.to_string()),
+                    text: Set(Some(crate::service::prompt::fill_system_prompt(
+                        &model.name,
+                    ))),
+                    tool_call_id: Set(None),
+                    tool_name: Set(None),
+                    tool_arguments: Set(None),
+                    async_tool_execution_id: Set(None),
+                    created_at: Set(created_at),
+                }
+                .insert(transaction)
+                .await
+                .map_err(CreateAgentError::FailToAccessDatabase)?;
+                Ok(model)
             })
             .await
             .map_err(|error| match error {
@@ -164,6 +254,37 @@ impl System {
             agent: model.clone().into(),
         });
         Ok(model.into())
+    }
+
+    /// 查询指定 Agent 的闭邻域：直接上级、自身、全部平级和全部直接下级。
+    pub async fn list_closed_neighbourhood(
+        &self,
+        agent_id: &str,
+    ) -> Result<ClosedNeighbourhood, ListClosedNeighbourhoodError> {
+        let _locks = self
+            .locks
+            .acquire_locks([SystemLockRequest::AgentTransaction {
+                agent_id: agent_id.to_owned(),
+            }])
+            .await;
+        let agent_id = agent_id.to_owned();
+        self.persistence
+            .transaction(async |transaction| {
+                let agents = entity::agent::Entity::find().all(transaction).await?;
+                let neighbourhood = neighbourhood_models(&agents, &agent_id).ok_or_else(|| {
+                    ListClosedNeighbourhoodError::AgentNotFound {
+                        agent_id: agent_id.clone(),
+                    }
+                })?;
+                Ok(neighbourhood.into())
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    ListClosedNeighbourhoodError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })
     }
 
     /// 归档指定 Agent
@@ -374,6 +495,16 @@ impl System {
                 }
                 if has_active_async_tool(transaction, agent_id.as_str()).await? {
                     return Err(DeleteAgentError::AgentHasRunningAsyncTool {
+                        agent_id: agent_id.clone(),
+                    });
+                }
+                let has_children = entity::agent::Entity::find()
+                    .filter(entity::agent::Column::ParentId.eq(agent_id.as_str()))
+                    .one(transaction)
+                    .await?
+                    .is_some();
+                if has_children {
+                    return Err(DeleteAgentError::AgentHasChildren {
                         agent_id: agent_id.clone(),
                     });
                 }
@@ -716,8 +847,16 @@ impl System {
 pub enum CreateAgentError {
     #[error("agent name must not be empty")]
     EmptyAgentName,
+    #[error("agent name must not contain line breaks")]
+    MultilineAgentName,
     #[error("agent preset name must not be empty")]
     EmptyAgentPresetName,
+    #[error("agent name {name} already exists in the closed neighbourhood")]
+    DuplicateAgentName { name: String },
+    #[error("parent agent {agent_id} does not exist")]
+    ParentAgentNotFound { agent_id: String },
+    #[error("parent agent {agent_id} is archived")]
+    ParentAgentArchived { agent_id: String },
     #[error("agent preset {name} does not exist")]
     AgentPresetNotFound { name: String },
     #[error(transparent)]
@@ -726,6 +865,14 @@ pub enum CreateAgentError {
     FailToCreateAgentEventTopic(#[from] CreateTopicError),
     #[error(transparent)]
     FailToCreateAgentCommandQueue(#[from] CreateQueueError),
+}
+
+#[derive(Error, Debug)]
+pub enum ListClosedNeighbourhoodError {
+    #[error("agent {agent_id} does not exist")]
+    AgentNotFound { agent_id: String },
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
 }
 
 #[derive(Error, Debug)]
@@ -764,6 +911,8 @@ pub enum DeleteAgentError {
     AgentNotArchived { agent_id: String },
     #[error("agent {agent_id} has a running async tool")]
     AgentHasRunningAsyncTool { agent_id: String },
+    #[error("agent {agent_id} still has child agents")]
+    AgentHasChildren { agent_id: String },
     #[error(transparent)]
     FailToAccessDatabase(#[from] sea_orm::DbErr),
     #[error(transparent)]
@@ -876,6 +1025,7 @@ mod tests {
             .transaction(async |transaction| {
                 entity::agent::ActiveModel {
                     id: Set(id.clone()),
+                    parent_id: Set(None),
                     name: Set("test agent".to_owned()),
                     provider_id: Set("unused".to_owned()),
                     model_id: Set("unused".to_owned()),
@@ -1521,6 +1671,96 @@ mod tests {
         assert!(matches!(
             system.delete_agent("archived").await,
             Err(DeleteAgentError::AgentNotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn child_agents_preserve_forest_names_and_system_prompts() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_shared_key_preset(&system).await;
+        let root = system
+            .create_agent("root", "shared key preset")
+            .await
+            .unwrap();
+        assert_eq!(root.parent_id, None);
+        let root_snapshot = system.get_agent_snapshot(&root.id).await.unwrap();
+        assert_eq!(root_snapshot.message.len(), 1);
+        assert!(matches!(
+            root_snapshot.message[0].message_type,
+            AbstractMessageType::System
+        ));
+        assert!(
+            root_snapshot.message[0]
+                .text
+                .as_deref()
+                .unwrap()
+                .contains("你的名称是“root”")
+        );
+
+        let child = system
+            .create_child_agent(&root.id, "child", "shared key preset")
+            .await
+            .unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(root.id.as_str()));
+        for (parent_id, name) in [(root.id.as_str(), "child"), (root.id.as_str(), "root")] {
+            assert!(matches!(
+                system
+                    .create_child_agent(parent_id, name, "shared key preset")
+                    .await,
+                Err(CreateAgentError::DuplicateAgentName { .. })
+            ));
+        }
+        // 新根会成为 root 的平级，因此也不能与 root 的直接子级重名。
+        assert!(matches!(
+            system.create_agent("child", "shared key preset").await,
+            Err(CreateAgentError::DuplicateAgentName { .. })
+        ));
+        assert!(matches!(
+            system.create_agent("root", "shared key preset").await,
+            Err(CreateAgentError::DuplicateAgentName { .. })
+        ));
+        let other = system
+            .create_agent("other", "shared key preset")
+            .await
+            .unwrap();
+        assert!(matches!(
+            system
+                .create_child_agent(&root.id, "other", "shared key preset")
+                .await,
+            Err(CreateAgentError::DuplicateAgentName { .. })
+        ));
+
+        // 唯一性是闭邻域规则而非全局名称锁；不相邻的分支可以复用名称。
+        let grandchild = system
+            .create_child_agent(&child.id, "other", "shared key preset")
+            .await
+            .unwrap();
+        assert_eq!(grandchild.parent_id.as_deref(), Some(child.id.as_str()));
+        let neighbourhood = system.list_closed_neighbourhood(&root.id).await.unwrap();
+        assert!(neighbourhood.parent.is_none());
+        assert_eq!(neighbourhood.agent.id, root.id);
+        assert_eq!(
+            neighbourhood
+                .siblings
+                .iter()
+                .map(|agent| agent.id.as_str())
+                .collect::<Vec<_>>(),
+            [other.id.as_str()]
+        );
+        assert_eq!(
+            neighbourhood
+                .children
+                .iter()
+                .map(|agent| agent.id.as_str())
+                .collect::<Vec<_>>(),
+            [child.id.as_str()]
+        );
+
+        system.archive_agent(&root.id).await.unwrap();
+        assert!(matches!(
+            system.delete_agent(&root.id).await,
+            Err(DeleteAgentError::AgentHasChildren { .. })
         ));
     }
 }

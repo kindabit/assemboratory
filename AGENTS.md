@@ -13,6 +13,7 @@ src/
         agent_actor/
         cache_heartbeat/
         persistence/
+        prompt/ # 提示词模板
         provider/
         provider_store/
         tool_store/
@@ -23,6 +24,7 @@ src/
         cache_heartbeat.rs # 缓存保活
         inference_request.rs # 请求参数组装
         persistence.rs # 数据库持久化
+        prompt.rs # 提示词统一管理
         provider_store.rs # 推理服务供应商元数据
         provider.rs # 推理服务接口访问
         secret_store.rs # 操作系统 keyring

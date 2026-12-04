@@ -5,7 +5,9 @@ use std::path::Path;
 
 use crate::{
     System,
-    service::tool_store::{RawToolResult, ToolDefinition, ToolExecOutcome, text_result},
+    service::tool_store::{
+        ToolDefinition, ToolExecOutcome, ToolExecResult, text_error, text_result,
+    },
 };
 
 pub fn read_local_text_file() -> ToolDefinition {
@@ -38,38 +40,43 @@ pub fn read_local_text_file() -> ToolDefinition {
     }
 }
 
-fn exec(_system: System, parameters: Value, cancel: CancellationToken) -> ToolExecOutcome {
+fn exec(
+    _system: System,
+    _agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecOutcome {
     ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> Option<RawToolResult> {
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
     let Some(parameters) = parameters.as_object() else {
-        return text_result("参数非法，工具参数必须是 JSON 对象");
+        return text_error("参数非法，工具参数必须是 JSON 对象");
     };
     if let Some(name) = parameters
         .keys()
         .find(|name| !matches!(name.as_str(), "path" | "start" | "end"))
     {
-        return text_result(format!("参数 {name} 非法，不支持该参数"));
+        return text_error(format!("参数 {name} 非法，不支持该参数"));
     }
 
     let path = match parameters.get("path") {
         Some(Value::String(path)) if !path.is_empty() => path,
-        _ => return text_result("参数 path 非法，path 必须是非空字符串"),
+        _ => return text_error("参数 path 非法，path 必须是非空字符串"),
     };
     let start = match optional_line_number(parameters, "start") {
         Ok(start) => start.unwrap_or(1),
-        Err(error) => return text_result(error),
+        Err(error) => return text_error(error),
     };
     let end = match optional_line_number(parameters, "end") {
         Ok(end) => end.unwrap_or(usize::MAX),
-        Err(error) => return text_result(error),
+        Err(error) => return text_error(error),
     };
     if start > end {
-        return text_result("参数 start 和 end 非法，start 不能大于 end");
+        return text_error("参数 start 和 end 非法，start 不能大于 end");
     }
 
     let content = tokio::select! {
@@ -79,9 +86,9 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> Option<RawT
             match result {
                 Ok(content) => content,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return text_result(format!("文件{path}不存在"));
+                    return text_error(format!("文件{path}不存在"));
                 }
-                Err(error) => return text_result(format!("读取文件{path}失败：{error}")),
+                Err(error) => return text_error(format!("读取文件{path}失败：{error}")),
             }
         }
     };

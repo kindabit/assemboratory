@@ -320,6 +320,7 @@ mod tests {
             .transaction(async |transaction| {
                 entity::agent::ActiveModel {
                     id: Set("agent".to_owned()),
+                    parent_id: Set(None),
                     name: Set("test agent".to_owned()),
                     provider_id: Set("unused".to_owned()),
                     model_id: Set("unused".to_owned()),

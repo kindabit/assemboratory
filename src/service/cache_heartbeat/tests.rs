@@ -28,6 +28,7 @@ async fn system_with_agent(agent_id: &str) -> System {
         .transaction(async |transaction| {
             entity::agent::ActiveModel {
                 id: Set(agent_id.clone()),
+                parent_id: Set(None),
                 name: Set("test agent".to_owned()),
                 provider_id: Set("unused".to_owned()),
                 model_id: Set("unused".to_owned()),

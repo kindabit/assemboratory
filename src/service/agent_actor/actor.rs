@@ -6,7 +6,8 @@ use thiserror::Error;
 
 use crate::{
     service::{
-        agent_command_hub::AgentCommand, persistence::entity, server_event_hub::ServerEvent,
+        agent_command_hub::AgentCommand, agent_event_hub::AgentEvent, persistence::entity,
+        server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
     types::AbstractMessageType,
@@ -105,7 +106,7 @@ pub(super) async fn run_agent_actor(
             if move_inbox_if_user_exists(&system, &agent_id, InboxMovePolicy::AnyUser).await? {
                 continue;
             }
-            if finish_actor_if_inbox_empty(&system, &agent_id).await? {
+            if finish_actor_if_inbox_empty(&system, &agent_id, false).await? {
                 return Ok(());
             }
             continue;
@@ -173,7 +174,7 @@ pub(super) async fn run_agent_actor(
                 if move_inbox_if_user_exists(&system, &agent_id, InboxMovePolicy::AnyUser).await? {
                     continue;
                 }
-                if finish_actor_if_inbox_empty(&system, &agent_id).await? {
+                if finish_actor_if_inbox_empty(&system, &agent_id, true).await? {
                     return Ok(());
                 }
             }
@@ -200,6 +201,7 @@ pub enum SpawnAgentActorError {}
 pub(super) async fn finish_actor_if_inbox_empty(
     system: &System,
     agent_id: &str,
+    has_final_output: bool,
 ) -> Result<bool, ActorFatalError> {
     let _locks = system
         .locks()
@@ -255,6 +257,12 @@ pub(super) async fn finish_actor_if_inbox_empty(
     let Some(agent) = agent else {
         return Ok(false);
     };
+    if has_final_output {
+        system
+            .agent_event_hub()
+            .publish(agent_id, AgentEvent::FinalOutput)
+            .await?;
+    }
     system.server_event_hub().publish(ServerEvent::AgentUpdate {
         agent: agent.into(),
     });

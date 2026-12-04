@@ -29,6 +29,8 @@ use crate::{
     service::{
         agent_event_hub::AgentEvent,
         persistence::{derived::AsyncToolCallInfo, entity},
+        prompt,
+        tool_store::{ToolExecResult, tool_title},
     },
     system::message_agent::MessageAgentError,
     types::{AbstractMedia, AbstractUserMessage},
@@ -57,9 +59,10 @@ impl AsyncToolSupervisor {
     /// 开始之前发布 AsyncToolExecStarted 事件，完成后先投递结果再发布 AsyncToolExecFinished 事件。
     pub async fn accept_async_tool_call(
         &self,
+        tool_title: String,
         async_tool_execution_id: String,
         cancellation: CancellationToken,
-        task: BoxFuture<'static, Option<crate::service::tool_store::RawToolResult>>,
+        task: BoxFuture<'static, ToolExecResult>,
     ) -> Result<(), AcceptAsyncToolCallError> {
         let info = self.load_async_tool_call(&async_tool_execution_id).await?;
         if self.has_result(&info).await? {
@@ -98,14 +101,20 @@ impl AsyncToolSupervisor {
                 return;
             }
 
-            let result = task.await;
-            let text = match &result {
-                Some(result) => format_tool_result(&task_info, &result.text),
-                None => format_cancelled_result(&task_info),
+            let (text, media_list) = match task.await {
+                Some(Ok(result)) => (
+                    format_tool_result(&task_info, Some(tool_title.as_str()), &result.text),
+                    result.media_list,
+                ),
+                Some(Err(error)) => (
+                    format_tool_error(&task_info, Some(tool_title.as_str()), &error),
+                    Vec::new(),
+                ),
+                None => (
+                    format_cancelled_result(&task_info, Some(tool_title.as_str())),
+                    Vec::new(),
+                ),
             };
-            let media_list = result
-                .map(|result| result.media_list)
-                .unwrap_or_else(Vec::new);
             let previews = vec![None; media_list.len()];
             if let Err(error) = task_system
                 .deliver_async_tool_result(
@@ -327,32 +336,27 @@ async fn load_info(
     })
 }
 
-fn format_call_context(info: &AsyncToolCallInfo) -> String {
-    format!(
-        "异步工具执行 ID：{}\n工具名称：{}\n工具参数：{}",
-        info.async_tool_execution_id, info.tool_name, info.tool_parameter
-    )
+fn format_tool_result(info: &AsyncToolCallInfo, title: Option<&str>, result: &str) -> String {
+    prompt::fill_user_async(&prompt::fill_tool_success(&info.tool_name, title, result))
 }
 
-fn format_tool_result(info: &AsyncToolCallInfo, result: &str) -> String {
-    format!(
-        "异步工具执行完成。\n{}\n执行结果：\n{}",
-        format_call_context(info),
-        result
-    )
+fn format_tool_error(info: &AsyncToolCallInfo, title: Option<&str>, error: &str) -> String {
+    prompt::fill_user_async(&prompt::fill_tool_error(&info.tool_name, title, error))
 }
 
-fn format_cancelled_result(info: &AsyncToolCallInfo) -> String {
-    format!(
-        "异步工具执行已被用户取消，结果未知，副作用未知。\n{}",
-        format_call_context(info)
-    )
+fn format_cancelled_result(info: &AsyncToolCallInfo, title: Option<&str>) -> String {
+    prompt::fill_user_async(&prompt::fill_tool_cancel(&info.tool_name, title))
 }
 
 fn format_recovered_result(info: &AsyncToolCallInfo) -> String {
-    format!(
-        "异步工具执行异常、被中断、失败或被取消，结果未知，副作用未知。\n{}",
-        format_call_context(info)
+    let title = serde_json::from_str::<serde_json::Value>(&info.tool_parameter)
+        .ok()
+        .as_ref()
+        .and_then(tool_title);
+    format_tool_error(
+        info,
+        title.as_deref(),
+        "异步工具执行异常、被中断、失败或被取消，结果未知，副作用未知。",
     )
 }
 

@@ -4,6 +4,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use crate::service::persistence::{derived::AgentSanitized, entity};
+
 /// 时间单位：毫秒
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NetworkParameter {
@@ -24,6 +26,89 @@ impl NetworkParameter {
             && self.streaming_sse_timeout > 0
             && self.non_streaming_response_timeout > 0
     }
+}
+
+#[derive(Clone)]
+pub struct ClosedNeighbourhood {
+    pub parent: Option<AgentSanitized>,
+    pub agent: AgentSanitized,
+    pub siblings: Vec<AgentSanitized>,
+    pub children: Vec<AgentSanitized>,
+}
+
+pub(crate) struct NeighbourhoodModels {
+    parent: Option<entity::agent::Model>,
+    agent: entity::agent::Model,
+    siblings: Vec<entity::agent::Model>,
+    children: Vec<entity::agent::Model>,
+}
+
+impl NeighbourhoodModels {
+    pub(crate) fn contains_name(&self, name: &str) -> bool {
+        self.parent
+            .iter()
+            .chain(std::iter::once(&self.agent))
+            .chain(self.siblings.iter())
+            .chain(self.children.iter())
+            .any(|agent| agent.name == name)
+    }
+}
+
+impl From<NeighbourhoodModels> for ClosedNeighbourhood {
+    fn from(neighbourhood: NeighbourhoodModels) -> Self {
+        Self {
+            parent: neighbourhood.parent.map(AgentSanitized::from),
+            agent: neighbourhood.agent.into(),
+            siblings: neighbourhood
+                .siblings
+                .into_iter()
+                .map(AgentSanitized::from)
+                .collect(),
+            children: neighbourhood
+                .children
+                .into_iter()
+                .map(AgentSanitized::from)
+                .collect(),
+        }
+    }
+}
+
+pub(crate) fn neighbourhood_models(
+    agents: &[entity::agent::Model],
+    agent_id: &str,
+) -> Option<NeighbourhoodModels> {
+    let agent = agents.iter().find(|agent| agent.id == agent_id)?.clone();
+    let parent = agent
+        .parent_id
+        .as_ref()
+        .and_then(|parent_id| agents.iter().find(|agent| &agent.id == parent_id))
+        .cloned();
+    let mut siblings: Vec<_> = agents
+        .iter()
+        .filter(|candidate| candidate.id != agent.id && candidate.parent_id == agent.parent_id)
+        .cloned()
+        .collect();
+    let mut children: Vec<_> = agents
+        .iter()
+        .filter(|candidate| candidate.parent_id.as_deref() == Some(agent.id.as_str()))
+        .cloned()
+        .collect();
+    let sort = |agents: &mut Vec<entity::agent::Model>| {
+        agents.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+    };
+    sort(&mut siblings);
+    sort(&mut children);
+    Some(NeighbourhoodModels {
+        parent,
+        agent,
+        siblings,
+        children,
+    })
 }
 
 #[derive(Clone)]

@@ -5,6 +5,7 @@ pub mod async_tool_supervisor;
 pub mod cache_heartbeat;
 pub mod inference_request;
 pub mod persistence;
+pub mod prompt;
 pub mod provider;
 pub mod provider_store;
 pub mod secret_store;

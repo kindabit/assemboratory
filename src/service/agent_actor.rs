@@ -14,6 +14,7 @@
 //! - InferenceStarted = AgentEvent::InferenceStarted 枚举变体
 //! - ModelDelta = AgentEvent::ModelDelta 枚举变体
 //! - InferenceFinished = AgentEvent::InferenceFinished 枚举变体
+//! - FinalOutput = AgentEvent::FinalOutput 枚举变体
 //! - delta = 一个 ModelResponseDelta
 //!
 //! Actor 的基本结构是一个循环，该循环用伪代码表示如下：
@@ -126,7 +127,7 @@
 //!     ToolCall => {
 //!         获取 message 中属于该 Agent 的尾部的所有 ToolCall ，取 index 最小者
 //!         if 该 ToolCall 在 tool_execution 中已有执行记录 {
-//!             回填一条“工具执行异常，结果未知，副作用未知”的 ToolResult 进入 message
+//!             回填一条带统一失败元数据的“工具执行异常，结果未知，副作用未知” ToolResult 进入 message
 //!             发布 MessageAppended 事件并进入下一个循环
 //!         }
 //!         else {
@@ -168,7 +169,7 @@
 //!                 else if 在等待过程中收到 Stop 命令 {
 //!                     将 actor_state 从 Pausing 切换为 Stopping
 //!                     取消工具执行，并等待取消完成
-//!                     回填一条“工具执行异常，结果未知，副作用未知”的 ToolResult 进入 message
+//!                     回填一条带统一取消元数据的 ToolResult 进入 message
 //!                     将 actor_state 从 Stopping 切换为 Stopped
 //!                 }
 //!                 else if 在等待过程中收到 Pause 命令或没有收到新的命令 {
@@ -179,7 +180,7 @@
 //!             if 在等待工具返回的过程中收到 Stop 命令 {
 //!                 将 actor_state 从 Running 切换为 Stopping
 //!                 取消工具执行，并等待取消完成
-//!                 回填一条“工具执行异常，结果未知，副作用未知”的 ToolResult 进入 message
+//!                 回填一条带统一取消元数据的 ToolResult 进入 message
 //!                 将 actor_state 从 Stopping 切换为 Stopped
 //!                 进入下一个循环
 //!             }
@@ -202,6 +203,7 @@
 //!     Cot => 错误情况，直接退出 Actor
 //!     Output => {
 //!         按照 last_message is None 检查 inbox
+//!         如果在该分支退出 Actor ，则发布 FinalOutput 事件
 //!     }
 //! }
 //! ```

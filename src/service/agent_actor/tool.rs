@@ -12,7 +12,8 @@ use crate::{
         agent_command_hub::AgentCommandQueue,
         agent_event_hub::AgentEvent,
         persistence::entity,
-        tool_store::{RawToolResult, ToolExecOutcome, ToolStoreExecuteError},
+        prompt,
+        tool_store::{RawToolResult, ToolExecOutcome, ToolExecResult, ToolStoreExecuteError},
     },
     system::{System, SystemLockRequest},
     types::AbstractMessageType,
@@ -132,9 +133,9 @@ pub(super) async fn claim_tool_execution(
     )
 }
 
-fn unknown_tool_result() -> RawToolResult {
+fn text_tool_result(text: String) -> RawToolResult {
     RawToolResult {
-        text: "工具执行异常，结果未知，副作用未知".to_owned(),
+        text,
         media_list: Vec::new(),
     }
 }
@@ -177,34 +178,50 @@ pub(super) async fn execute_tool_call(
     // 认领记录先提交，之后才可以产生工具副作用。
     match claim_tool_execution(system, agent_id, tool_call.id).await? {
         ToolExecutionClaim::AlreadyExists => {
-            persist_tool_result(system, agent_id, tool_call_id, unknown_tool_result()).await?;
+            persist_tool_result(
+                system,
+                agent_id,
+                tool_call_id,
+                text_tool_result(prompt::fill_tool_error(
+                    &tool_name,
+                    None,
+                    "工具执行异常，结果未知，副作用未知",
+                )),
+            )
+            .await?;
             Ok(Ok(AgentActorState::Running))
         }
         ToolExecutionClaim::Claimed { tool_execution_id } => {
             let cancellation = CancellationToken::new();
             let outcome = system.tool_store().execute(
                 system.clone(),
+                agent_id,
                 &tool_name,
                 &arguments,
                 cancellation.clone(),
             );
             match outcome {
                 Ok(ToolExecOutcome::Sync(task)) => {
-                    let tool_future = async move {
-                        Ok::<Option<RawToolResult>, ToolStoreExecuteError>(task.await)
-                    };
+                    let tool_future =
+                        async move { Ok::<ToolExecResult, ToolStoreExecuteError>(task.await) };
                     let state = drive_tool_execution(
                         system,
                         agent_id,
                         command_queue,
                         tool_call_id,
+                        tool_name.clone(),
+                        None,
                         cancellation,
                         tool_future,
                     )
                     .await?;
                     Ok(Ok(state))
                 }
-                Ok(ToolExecOutcome::Async { receipt, task }) => {
+                Ok(ToolExecOutcome::Async {
+                    title,
+                    receipt,
+                    task,
+                }) => {
                     let async_tool_execution_id = uuid::Uuid::new_v4().to_string();
                     persist_async_tool_receipt(
                         system,
@@ -217,7 +234,7 @@ pub(super) async fn execute_tool_call(
                     .await?;
                     system
                         .async_tool_supervisor()
-                        .accept_async_tool_call(async_tool_execution_id, cancellation, task)
+                        .accept_async_tool_call(title, async_tool_execution_id, cancellation, task)
                         .await?;
                     // 异步工具不经过 drive_tool_execution，因此不响应 Actor 的 Pause/Stop。
                     Ok(Ok(AgentActorState::Running))
@@ -229,6 +246,8 @@ pub(super) async fn execute_tool_call(
                         agent_id,
                         command_queue,
                         tool_call_id,
+                        tool_name.clone(),
+                        None,
                         cancellation,
                         tool_future,
                     )
@@ -245,11 +264,13 @@ pub(super) async fn drive_tool_execution<F>(
     agent_id: &str,
     command_queue: &AgentCommandQueue,
     tool_call_id: String,
+    tool_name: String,
+    tool_title: Option<String>,
     cancellation: CancellationToken,
     tool_future: F,
 ) -> Result<AgentActorState, ActorFatalError>
 where
-    F: Future<Output = Result<Option<RawToolResult>, ToolStoreExecuteError>> + Send,
+    F: Future<Output = Result<ToolExecResult, ToolStoreExecuteError>> + Send,
 {
     tokio::pin!(tool_future);
     let mut actor_state = AgentActorState::Running;
@@ -269,7 +290,7 @@ where
                             system,
                             agent_id,
                             tool_call_id,
-                            unknown_tool_result(),
+                            text_tool_result(prompt::fill_tool_cancel(&tool_name, tool_title.as_deref())),
                         )
                         .await?;
                         set_actor_state(system, agent_id, AgentActorState::Stopped).await?;
@@ -281,15 +302,21 @@ where
         }
     };
     let result = match result {
-        Ok(Some(result)) => result,
-        Ok(None) => RawToolResult {
-            text: "工具执行已取消，结果未知，副作用未知".to_owned(),
-            media_list: Vec::new(),
+        Ok(Some(Ok(result))) => RawToolResult {
+            text: prompt::fill_tool_success(&tool_name, tool_title.as_deref(), &result.text),
+            media_list: result.media_list,
         },
-        Err(error) => RawToolResult {
-            text: format!("工具执行失败：{error}"),
-            media_list: Vec::new(),
-        },
+        Ok(Some(Err(error))) => text_tool_result(prompt::fill_tool_error(
+            &tool_name,
+            tool_title.as_deref(),
+            &error,
+        )),
+        Ok(None) => text_tool_result(prompt::fill_tool_cancel(&tool_name, tool_title.as_deref())),
+        Err(error) => text_tool_result(prompt::fill_tool_error(
+            &tool_name,
+            tool_title.as_deref(),
+            &error.to_string(),
+        )),
     };
     persist_tool_result(system, agent_id, tool_call_id, result).await?;
     if actor_state == AgentActorState::Pausing {

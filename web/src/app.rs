@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gloo_timers::future::TimeoutFuture;
@@ -130,6 +132,7 @@ pub fn App() -> impl IntoView {
     on_cleanup(move || keydown.remove());
 
     let sidebar_open = RwSignal::new(false);
+    let collapsed_agents = RwSignal::new(HashSet::<String>::new());
     view! {
         <div class="app-shell">
             <aside class="sidebar" class:mobile-open=move || sidebar_open.get()>
@@ -148,10 +151,10 @@ pub fn App() -> impl IntoView {
                 </div>
                 <div class="agent-list-heading"><span>"AGENTS"</span><small>{move || app.agents.with(|agents| agents.iter().filter(|agent| !agent.archived).count())}</small></div>
                 <nav class="agent-list">
-                    <For
-                        each={move || app.agents.get().into_iter().filter(|agent| !agent.archived).collect::<Vec<_>>()}
-                        key={|agent: &Agent| agent.id.clone()}
-                        children={move |agent| view! { <AgentListItem agent={agent} on_open={move || sidebar_open.set(false)} /> }}
+                    <AgentTreeList
+                        archived=false
+                        collapsed=collapsed_agents
+                        on_open={move || sidebar_open.set(false)}
                     />
                     <div class="sidebar-empty" hidden=move || app.agents.with(|agents| agents.iter().any(|agent| !agent.archived))>
                         <span>"还没有活动中的 Agent"</span>
@@ -160,10 +163,10 @@ pub fn App() -> impl IntoView {
                 </nav>
                 <details class="archived-list">
                     <summary><span>"已归档"</span><small>{move || app.agents.with(|agents| agents.iter().filter(|agent| agent.archived).count())}</small></summary>
-                    <For
-                        each={move || app.agents.get().into_iter().filter(|agent| agent.archived).collect::<Vec<_>>()}
-                        key={|agent: &Agent| agent.id.clone()}
-                        children={move |agent| view! { <AgentListItem agent={agent} on_open={move || sidebar_open.set(false)} /> }}
+                    <AgentTreeList
+                        archived=true
+                        collapsed=collapsed_agents
+                        on_open={move || sidebar_open.set(false)}
                     />
                 </details>
                 <div class="sidebar-footer">
@@ -210,6 +213,156 @@ pub fn App() -> impl IntoView {
                 <For each=move || app.toasts.get() key=|toast| toast.id children=move |toast| view! { <div class="toast" class:error=toast.is_error><span></span><p>{toast.message}</p></div> } />
             </div>
         </div>
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AgentTreeRow {
+    agent: Agent,
+    depth: usize,
+    has_children: bool,
+    is_collapsed: bool,
+}
+
+fn visible_agent_rows(
+    agents: &[Agent],
+    archived: bool,
+    collapsed: &HashSet<String>,
+) -> Vec<AgentTreeRow> {
+    fn visit(
+        agent: &Agent,
+        depth: usize,
+        children: &HashMap<String, Vec<Agent>>,
+        collapsed: &HashSet<String>,
+        visited: &mut HashSet<String>,
+        rows: &mut Vec<AgentTreeRow>,
+    ) {
+        if !visited.insert(agent.id.clone()) {
+            return;
+        }
+        let child_nodes = children.get(&agent.id).cloned().unwrap_or_default();
+        let is_collapsed = collapsed.contains(&agent.id);
+        rows.push(AgentTreeRow {
+            agent: agent.clone(),
+            depth,
+            has_children: !child_nodes.is_empty(),
+            is_collapsed,
+        });
+        for child in child_nodes {
+            if is_collapsed {
+                mark_subtree(&child, children, visited);
+            } else {
+                visit(
+                    &child,
+                    depth.saturating_add(1),
+                    children,
+                    collapsed,
+                    visited,
+                    rows,
+                );
+            }
+        }
+    }
+
+    fn mark_subtree(
+        agent: &Agent,
+        children: &HashMap<String, Vec<Agent>>,
+        visited: &mut HashSet<String>,
+    ) {
+        if !visited.insert(agent.id.clone()) {
+            return;
+        }
+        if let Some(child_nodes) = children.get(&agent.id) {
+            for child in child_nodes {
+                mark_subtree(child, children, visited);
+            }
+        }
+    }
+
+    let nodes: Vec<_> = agents
+        .iter()
+        .filter(|agent| agent.archived == archived)
+        .cloned()
+        .collect();
+    let ids: HashSet<_> = nodes.iter().map(|agent| agent.id.clone()).collect();
+    let mut roots = Vec::new();
+    let mut children: HashMap<String, Vec<Agent>> = HashMap::new();
+    for agent in &nodes {
+        if let Some(parent_id) = agent
+            .parent_id
+            .as_ref()
+            .filter(|parent_id| **parent_id != agent.id && ids.contains(*parent_id))
+        {
+            children
+                .entry(parent_id.clone())
+                .or_default()
+                .push(agent.clone());
+        } else {
+            roots.push(agent.clone());
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut visited = HashSet::new();
+    for root in &roots {
+        visit(root, 0, &children, collapsed, &mut visited, &mut rows);
+    }
+    // 损坏数据中的循环引用没有根；兜底遍历保证每个 Agent 仍恰好出现一次。
+    for agent in &nodes {
+        if !visited.contains(&agent.id) {
+            visit(agent, 0, &children, collapsed, &mut visited, &mut rows);
+        }
+    }
+    rows
+}
+
+#[component]
+fn AgentTreeList(
+    archived: bool,
+    collapsed: RwSignal<HashSet<String>>,
+    on_open: impl Fn() + Clone + Send + Sync + 'static,
+) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    view! {
+        {move || {
+            visible_agent_rows(&app.agents.get(), archived, &collapsed.get())
+                .into_iter()
+                .map(|row| {
+                    let toggle_id = row.agent.id.clone();
+                    let toggle_label = format!(
+                        "{} {}",
+                        if row.is_collapsed { "展开" } else { "折叠" },
+                        row.agent.name
+                    );
+                    let toggle = if row.has_children {
+                        view! {
+                            <button
+                                class="agent-tree-toggle"
+                                class:is-collapsed=row.is_collapsed
+                                aria_expanded=(!row.is_collapsed).to_string()
+                                aria_label=toggle_label
+                                on:click=move |_| collapsed.update(|items| {
+                                    if !items.remove(&toggle_id) {
+                                        items.insert(toggle_id.clone());
+                                    }
+                                })
+                            >"›"</button>
+                        }
+                        .into_any()
+                    } else {
+                        view! { <span class="agent-tree-toggle-placeholder" aria_hidden="true"></span> }
+                            .into_any()
+                    };
+                    view! {
+                        <div class="agent-tree-row" style=format!("--agent-depth: {}", row.depth)>
+                            {toggle}
+                            <AgentListItem agent={row.agent} on_open={on_open.clone()} />
+                        </div>
+                    }
+                    .into_any()
+                })
+                .collect_view()
+        }}
     }
 }
 
@@ -346,4 +499,99 @@ fn short_model(model_id: &str) -> String {
         .next()
         .unwrap_or(model_id)
         .replace("-flash", "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ActorState, Format, NetworkParameter, Preset};
+
+    fn agent(id: &str, parent_id: Option<&str>, archived: bool) -> Agent {
+        Agent {
+            id: id.to_owned(),
+            parent_id: parent_id.map(str::to_owned),
+            name: id.to_owned(),
+            provider_id: "provider".to_owned(),
+            model_id: "model".to_owned(),
+            format: Format::OpenAIChatCompletions,
+            preset: Preset::Medium,
+            network_parameter: NetworkParameter::default(),
+            network_error_retry: 0,
+            server_error_retry: 0,
+            malformed_output_retry: 0,
+            context_size: 0,
+            cache_heartbeat_interval: 0,
+            cache_heartbeat_minimal_context: 0,
+            last_inference_request_time: None,
+            last_cache_heartbeat_time: None,
+            max_cache_heartbeat_time: None,
+            actor_running: false,
+            archived,
+            actor_state: ActorState::NoActor,
+            error: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn tree_is_preorder_even_when_parents_arrive_after_children() {
+        let agents = vec![
+            agent("grandchild", Some("child"), false),
+            agent("root", None, false),
+            agent("child", Some("root"), false),
+            agent("other", None, false),
+        ];
+        let rows = visible_agent_rows(&agents, false, &HashSet::new());
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.agent.id.as_str(), row.depth))
+                .collect::<Vec<_>>(),
+            [("root", 0), ("child", 1), ("grandchild", 2), ("other", 0)]
+        );
+        assert!(rows[0].has_children);
+        assert!(!rows[1].is_collapsed);
+    }
+
+    #[test]
+    fn collapsed_subtrees_are_hidden_without_becoming_fallback_roots() {
+        let agents = vec![
+            agent("root", None, false),
+            agent("child", Some("root"), false),
+            agent("grandchild", Some("child"), false),
+            agent("other", None, false),
+        ];
+        let collapsed = HashSet::from(["root".to_owned()]);
+        let rows = visible_agent_rows(&agents, false, &collapsed);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.agent.id.as_str())
+                .collect::<Vec<_>>(),
+            ["root", "other"]
+        );
+        assert!(rows[0].is_collapsed);
+        assert_eq!(visible_agent_rows(&agents, false, &HashSet::new()).len(), 4);
+    }
+
+    #[test]
+    fn archive_partitions_orphans_and_cycles_never_hide_agents() {
+        let agents = vec![
+            agent("archived-parent", None, true),
+            agent("active-child", Some("archived-parent"), false),
+            agent("orphan", Some("missing"), false),
+            agent("cycle-a", Some("cycle-b"), false),
+            agent("cycle-b", Some("cycle-a"), false),
+        ];
+        let active = visible_agent_rows(&agents, false, &HashSet::new());
+        assert_eq!(
+            active
+                .iter()
+                .map(|row| row.agent.id.as_str())
+                .collect::<Vec<_>>(),
+            ["active-child", "orphan", "cycle-a", "cycle-b"]
+        );
+        assert!(active.iter().all(|row| row.depth <= 1));
+        let archived = visible_agent_rows(&agents, true, &HashSet::new());
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].agent.id, "archived-parent");
+    }
 }
