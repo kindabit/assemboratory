@@ -1183,7 +1183,7 @@ mod tests {
         for (preset, expected, unexpected) in [
             (
                 "image preset",
-                "你能接受多种输入模态，除了文本以外，你还能理解 图片",
+                "你能接受多种输入模态，除了文本以外，你还能理解图片",
                 "你只能理解文本",
             ),
             ("text preset", "你只能理解文本", "你能接受多种输入模态"),
@@ -1191,8 +1191,10 @@ mod tests {
             let agent = system.create_agent(preset, preset).await.unwrap();
             let snapshot = system.get_agent_snapshot(&agent.id).await.unwrap();
             let text = snapshot.message[0].text.clone().unwrap();
-            assert!(text.contains(expected), "{preset}: {text}");
-            assert!(!text.contains(unexpected), "{preset}: {text}");
+            // 「理解」与模态清单之间是否有空格由模板决定，断言时忽略空白字符。
+            let normalized = text.replace(char::is_whitespace, "");
+            assert!(normalized.contains(expected), "{preset}: {text}");
+            assert!(!normalized.contains(unexpected), "{preset}: {text}");
         }
     }
 

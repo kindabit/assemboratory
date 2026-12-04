@@ -51,7 +51,7 @@ fn response(
 fn tool_call(id: &str) -> AbstractToolCallMessage {
     AbstractToolCallMessage {
         id: id.to_owned(),
-        name: "read_local_text_file".to_owned(),
+        name: "read_text".to_owned(),
         arguments: r#"{"path":"README.md"}"#.to_owned(),
     }
 }
@@ -389,7 +389,7 @@ async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("call-invalid-json".to_owned())),
-                tool_name: Set(Some("read_local_text_file".to_owned())),
+                tool_name: Set(Some("read_text".to_owned())),
                 tool_arguments: Set(Some("not json".to_owned())),
                 async_tool_execution_id: Set(None),
                 created_at: Set(0),
@@ -415,9 +415,11 @@ async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
     );
     assert_eq!(result.tool_call_id.as_deref(), Some("call-invalid-json"));
     assert!(
-        result.text.as_deref().unwrap().starts_with(
-            "（工具执行失败：read_local_text_file）\n工具参数非法，必须是有效的 JSON："
-        )
+        result
+            .text
+            .as_deref()
+            .unwrap()
+            .starts_with("（工具执行失败：read_text）\n工具参数非法，必须是有效的 JSON：")
     );
     let AgentEvent::MessageAppended { message } = events.try_recv().unwrap() else {
         panic!("expected a message appended event");
@@ -795,7 +797,7 @@ async fn claims_and_executes_a_tool_before_storing_its_result() {
                 message_type: Set(AbstractMessageType::ToolCall.to_string()),
                 text: Set(None),
                 tool_call_id: Set(Some("call-1".to_owned())),
-                tool_name: Set(Some("read_local_text_file".to_owned())),
+                tool_name: Set(Some("read_text".to_owned())),
                 tool_arguments: Set(Some(arguments)),
                 async_tool_execution_id: Set(None),
                 created_at: Set(0),
@@ -1828,7 +1830,7 @@ async fn tool_pause_can_resume_and_complete_normally() {
             "tool-resume",
             &command_queue,
             "call-resume".to_owned(),
-            "read_local_text_file".to_owned(),
+            "read_text".to_owned(),
             None,
             cancellation,
             tool_future,
@@ -1853,7 +1855,7 @@ async fn tool_pause_can_resume_and_complete_normally() {
     assert_eq!(messages.len(), 1);
     assert_eq!(
         messages[0].text.as_deref(),
-        Some("（工具执行成功：read_local_text_file）\nactual result")
+        Some("（工具执行成功：read_text）\nactual result")
     );
 }
 
@@ -1874,7 +1876,7 @@ async fn tool_pause_can_upgrade_to_stop_with_one_unknown_result() {
             "tool-stop",
             &command_queue,
             "call-stop".to_owned(),
-            "read_local_text_file".to_owned(),
+            "read_text".to_owned(),
             None,
             cancellation,
             tool_future,
@@ -1891,6 +1893,6 @@ async fn tool_pause_can_upgrade_to_stop_with_one_unknown_result() {
     assert_eq!(messages[0].tool_call_id.as_deref(), Some("call-stop"));
     assert_eq!(
         messages[0].text.as_deref(),
-        Some("（工具被取消：read_local_text_file）")
+        Some("（工具被取消：read_text）")
     );
 }

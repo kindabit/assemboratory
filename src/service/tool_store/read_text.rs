@@ -10,10 +10,10 @@ use crate::{
     },
 };
 
-pub fn read_local_text_file() -> ToolDefinition {
+pub fn read_text() -> ToolDefinition {
     ToolDefinition {
-        name: "read_local_text_file".to_string(),
-        description: include_str!("./read_local_text_file.md").to_string(),
+        name: "read_text".to_string(),
+        description: include_str!("./read_text.md").to_string(),
         parameters_schema: json!({
             "type": "object",
             "properties": {

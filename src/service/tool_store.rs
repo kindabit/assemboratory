@@ -4,8 +4,8 @@ mod child_agent;
 mod command_child_agent;
 mod list_agent_presets;
 mod list_closed_neighbourhood;
-mod read_local_text_file;
 mod read_media;
+mod read_text;
 mod shell;
 mod spawn_child_agent;
 
@@ -173,8 +173,8 @@ pub fn create_tool_store() -> ToolStore {
             list_closed_neighbourhood::list_closed_neighbourhood(),
             spawn_child_agent::spawn_child_agent(),
             command_child_agent::command_child_agent(),
-            read_local_text_file::read_local_text_file(),
             read_media::read_media(),
+            read_text::read_text(),
             shell::shell(&shells),
         ],
         shells,
@@ -295,7 +295,7 @@ mod tests {
 
     #[tokio::test]
     async fn returns_tool_parameter_errors_as_errors() {
-        let error = execute_sync_error(&create_tool_store(), "read_local_text_file", "null").await;
+        let error = execute_sync_error(&create_tool_store(), "read_text", "null").await;
         assert_eq!(error, "参数非法，工具参数必须是 JSON 对象");
     }
 
@@ -307,8 +307,8 @@ mod tests {
             "list_closed_neighbourhood",
             "spawn_child_agent",
             "command_child_agent",
-            "read_local_text_file",
             "read_media",
+            "read_text",
             "shell",
         ] {
             assert!(

@@ -210,7 +210,9 @@ mod tests {
 
     #[test]
     fn lists_media_input_modalities_in_image_video_audio_order() {
-        let prompt = fill_system_prompt(
+        // 「理解」与模态清单之间是否有空格由模板决定，断言时忽略空白字符。
+        let without_whitespace = |prompt: String| prompt.replace(char::is_whitespace, "");
+        let prompt = without_whitespace(fill_system_prompt(
             "agent",
             &[
                 Modality::Audio,
@@ -218,12 +220,15 @@ mod tests {
                 Modality::Video,
                 Modality::Image,
             ],
-        );
-        assert!(prompt.contains("你能接受多种输入模态，除了文本以外，你还能理解 图片、视频、音频"));
+        ));
+        assert!(prompt.contains("你能接受多种输入模态，除了文本以外，你还能理解图片、视频、音频"));
         assert!(!prompt.contains("你只能理解文本"));
 
-        let prompt = fill_system_prompt("agent", &[Modality::Text, Modality::Audio]);
-        assert!(prompt.contains("你能接受多种输入模态，除了文本以外，你还能理解 音频"));
+        let prompt = without_whitespace(fill_system_prompt(
+            "agent",
+            &[Modality::Text, Modality::Audio],
+        ));
+        assert!(prompt.contains("你能接受多种输入模态，除了文本以外，你还能理解音频"));
     }
 
     #[test]

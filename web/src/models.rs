@@ -107,8 +107,8 @@ pub struct NetworkParameter {
 impl Default for NetworkParameter {
     fn default() -> Self {
         Self {
-            connection_timeout: 10_000,
-            streaming_first_token_timeout: 60_000,
+            connection_timeout: 30_000,
+            streaming_first_token_timeout: 180_000,
             streaming_sse_timeout: 30_000,
             non_streaming_response_timeout: 120_000,
         }

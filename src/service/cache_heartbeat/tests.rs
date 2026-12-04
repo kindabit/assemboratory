@@ -106,7 +106,7 @@ async fn stored_messages(system: &System, agent_id: &str) -> Vec<entity::agent_m
 fn tool_call(id: &str) -> AbstractToolCallMessage {
     AbstractToolCallMessage {
         id: id.to_owned(),
-        name: "read_local_text_file".to_owned(),
+        name: "read_text".to_owned(),
         arguments: r#"{"path":"README.md"}"#.to_owned(),
     }
 }
