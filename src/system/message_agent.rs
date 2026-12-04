@@ -17,8 +17,10 @@ use crate::{
     types::{AbstractMedia, AbstractMessageType, AbstractUserMessage},
 };
 
-const MAX_VIDEO_MEDIA_SIZE: u64 = 100 * 1024 * 1024;
-const MAX_OTHER_MEDIA_SIZE: u64 = 10 * 1024 * 1024;
+/// 单个视频媒体文件的大小上限，按 1024 进制计算
+pub const MAX_VIDEO_MEDIA_SIZE: u64 = 100 * 1024 * 1024;
+/// 单个非视频媒体文件的大小上限，按 1024 进制计算
+pub const MAX_OTHER_MEDIA_SIZE: u64 = 10 * 1024 * 1024;
 const MAX_TOTAL_MEDIA_SIZE: u64 = 250 * 1024 * 1024;
 const MAX_PREVIEW_SIZE: u64 = 512 * 1024;
 
@@ -603,8 +605,8 @@ mod tests {
                 entity::agent_preset::ActiveModel {
                     name: Set("test preset".to_owned()),
                     description: Set(String::new()),
-                    provider_id: Set("unused".to_owned()),
-                    model_id: Set("unused".to_owned()),
+                    provider_id: Set("commandcode".to_owned()),
+                    model_id: Set("deepseek/deepseek-v4.1-flash".to_owned()),
                     format: Set(Format::OpenAIChatCompletions.to_string()),
                     preset: Set(Preset::Off.to_string()),
                     network_parameter: Set(serde_json::json!({

@@ -17,6 +17,7 @@ futures-util = "0.3.34"
 # keyring 3 默认使用 mock；必须显式启用各平台的真实系统凭据存储。
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 mime = "0.3"
+mime_guess = "2"
 rand = "0.10.4"
 reqwest = { version = "0.13.5", features = ["json", "stream"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "sqlx-sqlite", "runtime-tokio-rustls", "with-json", "schema-sync", "entity-registry"] }

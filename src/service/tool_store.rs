@@ -5,6 +5,7 @@ mod command_child_agent;
 mod list_agent_presets;
 mod list_closed_neighbourhood;
 mod read_local_text_file;
+mod read_media;
 mod shell;
 mod spawn_child_agent;
 
@@ -173,6 +174,7 @@ pub fn create_tool_store() -> ToolStore {
             spawn_child_agent::spawn_child_agent(),
             command_child_agent::command_child_agent(),
             read_local_text_file::read_local_text_file(),
+            read_media::read_media(),
             shell::shell(&shells),
         ],
         shells,
@@ -306,6 +308,7 @@ mod tests {
             "spawn_child_agent",
             "command_child_agent",
             "read_local_text_file",
+            "read_media",
             "shell",
         ] {
             assert!(

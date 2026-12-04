@@ -55,6 +55,15 @@ impl ProviderStore {
         Ok((provider, model))
     }
 
+    /// 查询指定模型的输入模态；provider 或 model 不存在时返回 None。
+    pub fn input_modalities(&self, provider_id: &str, model_id: &str) -> Option<&[Modality]> {
+        self.providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .and_then(|provider| provider.get_model_by_id(model_id))
+            .map(Model::input_modalities)
+    }
+
     pub fn validate_input_modality(
         &self,
         provider_id: &str,

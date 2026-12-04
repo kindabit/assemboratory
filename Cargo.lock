@@ -74,6 +74,7 @@ dependencies = [
  "keyring",
  "libc",
  "mime",
+ "mime_guess",
  "rand 0.10.4",
  "reqwest",
  "sea-orm",

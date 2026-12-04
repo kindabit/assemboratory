@@ -16,7 +16,7 @@ src/
         prompt/ # 提示词模板
         provider/
         provider_store/
-        tool_store/
+        tool_store/ # 各个工具的描述与具体实现
         agent_actor.rs # Agent 推理循环、事件发布与命令处理
         agent_command_hub.rs # per-agent “客户端 -> 服务端” Agent 命令上传
         agent_event_hub.rs # per-agent “服务端 -> 客户端” Agent 事件广播

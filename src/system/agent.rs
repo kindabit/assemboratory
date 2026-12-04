@@ -139,6 +139,7 @@ impl System {
         let agent_preset_name = agent_preset_name.to_owned();
         let id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
+        let provider_store = self.provider_store.clone();
 
         let model = self
             .persistence
@@ -191,6 +192,10 @@ impl System {
                     .ok_or_else(|| CreateAgentError::AgentPresetNotFound {
                         name: agent_preset_name.clone(),
                     })?;
+                // 预设由 upsert_agent_preset 校验过四元组，查不到模型说明预设创建流程有缺陷。
+                let input_modalities = provider_store
+                    .input_modalities(&preset.provider_id, &preset.model_id)
+                    .expect("agent preset must reference a model in the provider metadata");
 
                 let model = entity::agent::ActiveModel {
                     id: Set(id),
@@ -227,6 +232,7 @@ impl System {
                     message_type: Set(AbstractMessageType::System.to_string()),
                     text: Set(Some(crate::service::prompt::fill_system_prompt(
                         &model.name,
+                        input_modalities,
                     ))),
                     tool_call_id: Set(None),
                     tool_name: Set(None),
@@ -961,6 +967,9 @@ pub enum ToggleCacheHeartbeatError {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::AssertUnwindSafe;
+
+    use futures_util::FutureExt;
     use sea_orm::{
         ActiveModelTrait,
         ActiveValue::{NotSet, Set},
@@ -1063,14 +1072,29 @@ mod tests {
     }
 
     async fn insert_shared_key_preset(system: &System) {
+        insert_preset_with_model(
+            system,
+            "shared key preset",
+            "commandcode",
+            "deepseek/deepseek-v4.1-flash",
+        )
+        .await;
+    }
+
+    async fn insert_preset_with_model(
+        system: &System,
+        name: &str,
+        provider_id: &str,
+        model_id: &str,
+    ) {
         system
             .persistence()
             .transaction(async |transaction| {
                 entity::agent_preset::ActiveModel {
-                    name: Set("shared key preset".to_owned()),
+                    name: Set(name.to_owned()),
                     description: Set(String::new()),
-                    provider_id: Set("unused".to_owned()),
-                    model_id: Set("unused".to_owned()),
+                    provider_id: Set(provider_id.to_owned()),
+                    model_id: Set(model_id.to_owned()),
                     format: Set(Format::OpenAIChatCompletions.to_string()),
                     preset: Set(Preset::Off.to_string()),
                     network_parameter: Set(serde_json::json!({
@@ -1135,6 +1159,54 @@ mod tests {
         assert_eq!(created.last_inference_request_time, None);
         assert_eq!(created.last_cache_heartbeat_time, None);
         assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
+    }
+
+    #[tokio::test]
+    async fn system_prompt_states_the_preset_model_input_modalities() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_preset_with_model(
+            &system,
+            "image preset",
+            "commandcode",
+            "deepseek/deepseek-v4.1-flash",
+        )
+        .await;
+        insert_preset_with_model(
+            &system,
+            "text preset",
+            "commandcode",
+            "inclusionai/ling-3.1-flash",
+        )
+        .await;
+
+        for (preset, expected, unexpected) in [
+            (
+                "image preset",
+                "你能接受多种输入模态，除了文本以外，你还能理解 图片",
+                "你只能理解文本",
+            ),
+            ("text preset", "你只能理解文本", "你能接受多种输入模态"),
+        ] {
+            let agent = system.create_agent(preset, preset).await.unwrap();
+            let snapshot = system.get_agent_snapshot(&agent.id).await.unwrap();
+            let text = snapshot.message[0].text.clone().unwrap();
+            assert!(text.contains(expected), "{preset}: {text}");
+            assert!(!text.contains(unexpected), "{preset}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn create_agent_panics_when_the_preset_model_is_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_preset_with_model(&system, "unknown preset", "unused", "unused").await;
+
+        // 预设指向元数据里不存在的模型说明预设创建流程有缺陷，必须 panic 而不是继续创建 Agent。
+        let result = AssertUnwindSafe(system.create_agent("agent", "unknown preset"))
+            .catch_unwind()
+            .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]
