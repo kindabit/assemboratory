@@ -149,26 +149,17 @@ pub fn App() -> impl IntoView {
                         <svg viewBox="0 0 20 20"><path d="M4 5h12M4 10h12M4 15h12"/><circle cx="7" cy="5" r="2"/><circle cx="13" cy="10" r="2"/><circle cx="8" cy="15" r="2"/></svg>
                     </button>
                 </div>
-                <div class="agent-list-heading"><span>"AGENTS"</span><small>{move || app.agents.with(|agents| agents.iter().filter(|agent| !agent.archived).count())}</small></div>
+                <div class="agent-list-heading"><span>"AGENTS"</span><small>{move || app.agents.with(|agents| agents.len())}</small></div>
                 <nav class="agent-list">
                     <AgentTreeList
-                        archived=false
                         collapsed=collapsed_agents
                         on_open={move || sidebar_open.set(false)}
                     />
-                    <div class="sidebar-empty" hidden=move || app.agents.with(|agents| agents.iter().any(|agent| !agent.archived))>
-                        <span>"还没有活动中的 Agent"</span>
+                    <div class="sidebar-empty" hidden=move || app.agents.with(|agents| !agents.is_empty())>
+                        <span>"还没有 Agent"</span>
                         <button hidden=move || !app.presets.with(|presets| presets.is_empty()) on:click=move |_| app.modal.set(Some(Modal::PresetForm(None)))>"先创建预设"</button>
                     </div>
                 </nav>
-                <details class="archived-list">
-                    <summary><span>"已归档"</span><small>{move || app.agents.with(|agents| agents.iter().filter(|agent| agent.archived).count())}</small></summary>
-                    <AgentTreeList
-                        archived=true
-                        collapsed=collapsed_agents
-                        on_open={move || sidebar_open.set(false)}
-                    />
-                </details>
                 <div class="sidebar-footer">
                     <div class="server-state">
                         <span class=move || format!("connection-pulse is-{:?}", app.server_status.get()).to_lowercase()></span>
@@ -224,11 +215,7 @@ struct AgentTreeRow {
     is_collapsed: bool,
 }
 
-fn visible_agent_rows(
-    agents: &[Agent],
-    archived: bool,
-    collapsed: &HashSet<String>,
-) -> Vec<AgentTreeRow> {
+fn visible_agent_rows(agents: &[Agent], collapsed: &HashSet<String>) -> Vec<AgentTreeRow> {
     fn visit(
         agent: &Agent,
         depth: usize,
@@ -279,15 +266,11 @@ fn visible_agent_rows(
         }
     }
 
-    let nodes: Vec<_> = agents
-        .iter()
-        .filter(|agent| agent.archived == archived)
-        .cloned()
-        .collect();
-    let ids: HashSet<_> = nodes.iter().map(|agent| agent.id.clone()).collect();
+    // 归档状态不再拆分列表：父级归档后子级仍留在同一棵树里，层级关系不会断裂。
+    let ids: HashSet<_> = agents.iter().map(|agent| agent.id.clone()).collect();
     let mut roots = Vec::new();
     let mut children: HashMap<String, Vec<Agent>> = HashMap::new();
-    for agent in &nodes {
+    for agent in agents {
         if let Some(parent_id) = agent
             .parent_id
             .as_ref()
@@ -308,7 +291,7 @@ fn visible_agent_rows(
         visit(root, 0, &children, collapsed, &mut visited, &mut rows);
     }
     // 损坏数据中的循环引用没有根；兜底遍历保证每个 Agent 仍恰好出现一次。
-    for agent in &nodes {
+    for agent in agents {
         if !visited.contains(&agent.id) {
             visit(agent, 0, &children, collapsed, &mut visited, &mut rows);
         }
@@ -318,14 +301,13 @@ fn visible_agent_rows(
 
 #[component]
 fn AgentTreeList(
-    archived: bool,
     collapsed: RwSignal<HashSet<String>>,
     on_open: impl Fn() + Clone + Send + Sync + 'static,
 ) -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
     view! {
         {move || {
-            visible_agent_rows(&app.agents.get(), archived, &collapsed.get())
+            visible_agent_rows(&app.agents.get(), &collapsed.get())
                 .into_iter()
                 .map(|row| {
                     let toggle_id = row.agent.id.clone();
@@ -376,10 +358,12 @@ fn AgentListItem(agent: Agent, on_open: impl Fn() + Clone + 'static) -> impl Int
         app.open_agent(open_id.clone());
         on_open();
     };
+    let archived = agent.archived;
     view! {
-        <button class="agent-list-item" class:open=is_open on:click=move |_| open()>
+        <button class="agent-list-item" class:open=is_open class:archived=archived on:click=move |_| open()>
             <span class=format!("status-dot actor-{}", actor_css(agent.actor_state))></span>
             <span class="agent-list-copy"><strong>{agent.name}</strong><small>{short_model(&agent.model_id)}</small></span>
+            {archived.then(|| view! { <span class="archived-badge">"已归档"</span> })}
             <span class="open-indicator">"↗"</span>
         </button>
     }
@@ -541,7 +525,7 @@ mod tests {
             agent("child", Some("root"), false),
             agent("other", None, false),
         ];
-        let rows = visible_agent_rows(&agents, false, &HashSet::new());
+        let rows = visible_agent_rows(&agents, &HashSet::new());
         assert_eq!(
             rows.iter()
                 .map(|row| (row.agent.id.as_str(), row.depth))
@@ -561,7 +545,7 @@ mod tests {
             agent("other", None, false),
         ];
         let collapsed = HashSet::from(["root".to_owned()]);
-        let rows = visible_agent_rows(&agents, false, &collapsed);
+        let rows = visible_agent_rows(&agents, &collapsed);
         assert_eq!(
             rows.iter()
                 .map(|row| row.agent.id.as_str())
@@ -569,11 +553,37 @@ mod tests {
             ["root", "other"]
         );
         assert!(rows[0].is_collapsed);
-        assert_eq!(visible_agent_rows(&agents, false, &HashSet::new()).len(), 4);
+        assert_eq!(visible_agent_rows(&agents, &HashSet::new()).len(), 4);
     }
 
     #[test]
-    fn archive_partitions_orphans_and_cycles_never_hide_agents() {
+    fn archived_agents_keep_their_place_in_the_tree() {
+        let agents = vec![
+            agent("archived-parent", None, true),
+            agent("active-child", Some("archived-parent"), false),
+            agent("archived-child", Some("active-child"), true),
+        ];
+        let rows = visible_agent_rows(&agents, &HashSet::new());
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.agent.id.as_str(), row.depth))
+                .collect::<Vec<_>>(),
+            [
+                ("archived-parent", 0),
+                ("active-child", 1),
+                ("archived-child", 2)
+            ]
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.agent.archived)
+                .collect::<Vec<_>>(),
+            [true, false, true]
+        );
+    }
+
+    #[test]
+    fn orphans_and_cycles_never_hide_agents() {
         let agents = vec![
             agent("archived-parent", None, true),
             agent("active-child", Some("archived-parent"), false),
@@ -581,17 +591,19 @@ mod tests {
             agent("cycle-a", Some("cycle-b"), false),
             agent("cycle-b", Some("cycle-a"), false),
         ];
-        let active = visible_agent_rows(&agents, false, &HashSet::new());
+        let rows = visible_agent_rows(&agents, &HashSet::new());
         assert_eq!(
-            active
-                .iter()
-                .map(|row| row.agent.id.as_str())
+            rows.iter()
+                .map(|row| (row.agent.id.as_str(), row.depth))
                 .collect::<Vec<_>>(),
-            ["active-child", "orphan", "cycle-a", "cycle-b"]
+            [
+                ("archived-parent", 0),
+                ("active-child", 1),
+                ("orphan", 0),
+                ("cycle-a", 0),
+                ("cycle-b", 1)
+            ]
         );
-        assert!(active.iter().all(|row| row.depth <= 1));
-        let archived = visible_agent_rows(&agents, true, &HashSet::new());
-        assert_eq!(archived.len(), 1);
-        assert_eq!(archived[0].agent.id, "archived-parent");
+        assert!(rows.iter().all(|row| row.depth <= 1));
     }
 }

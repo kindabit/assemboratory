@@ -25,6 +25,13 @@ use crate::{
 
 use super::{dialogs::format_bytes, media::MediaList};
 
+/// 是否存在直接子 Agent。与服务端 `delete_agent` 的判定一致：不区分子级是否归档。
+pub fn has_child_agents(agents: &[Agent], agent_id: &str) -> bool {
+    agents
+        .iter()
+        .any(|agent| agent.parent_id.as_deref() == Some(agent_id))
+}
+
 #[component]
 pub fn AgentPanel(agent: Agent) -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
@@ -52,6 +59,11 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
             .into_iter()
             .find(|agent| agent.id == memo_id)
             .unwrap_or_else(|| fallback_agent.clone())
+    });
+    let children_id = agent_id.clone();
+    let has_children = Memo::new(move |_| {
+        app.agents
+            .with(|agents| has_child_agents(agents, children_id.as_str()))
     });
     let accepted_mime_types = Memo::new(move |_| {
         let agent = current_agent.get();
@@ -221,7 +233,18 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                                     || !conversation.async_tool_calls.with(|calls| calls.is_empty()))
                                     && !current_agent.get().archived
                             }>{move || if current_agent.get().archived { "解除归档" } else { "归档 Agent" }}</button>
-                            <button class="danger" on:click=delete disabled=move || !current_agent.get().archived>"永久删除"</button>
+                            <button
+                                class="danger"
+                                on:click=delete
+                                disabled=move || !current_agent.get().archived || has_children.get()
+                                title=move || {
+                                    if has_children.get() {
+                                        "仍有子 Agent，请先删除全部子 Agent"
+                                    } else {
+                                        "永久删除此 Agent 及全部历史"
+                                    }
+                                }
+                            >"永久删除"</button>
                         </div>
                     </div>
                 </div>
@@ -934,4 +957,54 @@ fn MessageCard(message: Arc<Message>, inbox: bool) -> impl IntoView {
 fn format_time(timestamp: i64) -> String {
     let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(timestamp as f64));
     format!("{:02}:{:02}", date.get_hours(), date.get_minutes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_child_agents;
+    use crate::models::{ActorState, Agent, Format, NetworkParameter, Preset};
+
+    fn agent(id: &str, parent_id: Option<&str>, archived: bool) -> Agent {
+        Agent {
+            id: id.to_owned(),
+            parent_id: parent_id.map(str::to_owned),
+            name: id.to_owned(),
+            provider_id: "provider".to_owned(),
+            model_id: "model".to_owned(),
+            format: Format::OpenAIChatCompletions,
+            preset: Preset::Medium,
+            network_parameter: NetworkParameter::default(),
+            network_error_retry: 0,
+            server_error_retry: 0,
+            malformed_output_retry: 0,
+            context_size: 0,
+            cache_heartbeat_interval: 0,
+            cache_heartbeat_minimal_context: 0,
+            last_inference_request_time: None,
+            last_cache_heartbeat_time: None,
+            max_cache_heartbeat_time: None,
+            actor_running: false,
+            archived,
+            actor_state: ActorState::NoActor,
+            error: None,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn direct_children_block_deletion_regardless_of_their_archive_state() {
+        let agents = vec![
+            agent("parent", None, true),
+            agent("active-child", Some("parent"), false),
+            agent("archived-child", Some("parent"), true),
+            agent("grandchild", Some("active-child"), true),
+            agent("other", None, true),
+        ];
+        assert!(has_child_agents(&agents, "parent"));
+        assert!(has_child_agents(&agents, "active-child"));
+        assert!(!has_child_agents(&agents, "archived-child"));
+        assert!(!has_child_agents(&agents, "other"));
+        assert!(!has_child_agents(&agents, "missing"));
+        assert!(!has_child_agents(&[], "parent"));
+    }
 }

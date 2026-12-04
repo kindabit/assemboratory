@@ -52,7 +52,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .preset-button:hover { color: white; background: #2a2e33; }
 .preset-button svg { width: 17px; }
 .agent-list-heading { display: flex; align-items: center; justify-content: space-between; padding: 14px 22px 8px; color: #777e86; font-size: 11px; letter-spacing: 1.7px; }
-.agent-list-heading small, .archived-list summary small { min-width: 20px; padding: 2px 5px; text-align: center; background: #2b2f34; border-radius: 8px; font-size: 11px; letter-spacing: 0; }
+.agent-list-heading small { min-width: 20px; padding: 2px 5px; text-align: center; background: #2b2f34; border-radius: 8px; font-size: 11px; letter-spacing: 0; }
 .agent-list { min-height: 45px; overflow-y: auto; padding: 0 10px 8px; scrollbar-width: thin; scrollbar-color: #454a51 transparent; }
 .agent-tree-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: center; padding-left: calc(var(--agent-depth, 0) * 14px); }
 .agent-tree-row .agent-list-item { min-width: 0; }
@@ -60,10 +60,13 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .agent-tree-toggle.is-collapsed { transform: rotate(0deg); }
 .agent-tree-toggle:hover { color: #e8eae7; background: #2b2f34; }
 .agent-tree-toggle-placeholder { width: 20px; height: 30px; }
-.archived-list .agent-tree-row { padding-right: 0; }
 .agent-list-item { width: 100%; min-height: 55px; display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid transparent; border-radius: 7px; text-align: left; background: transparent; color: #b7bbc0; transition: background .15s, color .15s; }
 .agent-list-item:hover { background: #262a2f; color: #eeefec; }
 .agent-list-item.open { color: #f7f6f1; background: #30343a; border-color: #3c4148; }
+.agent-list-item.archived { color: #7f868e; }
+.agent-list-item.archived:hover, .agent-list-item.archived.open { color: #b7bbc0; }
+.agent-list-item.archived .status-dot { opacity: .55; }
+.sidebar .archived-badge { color: #c2a88c; background: #2f3237; }
 .status-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: #737880; box-shadow: 0 0 0 3px rgb(115 120 128 / 10%); }
 .status-dot.actor-running { background: #52b88c; box-shadow: 0 0 0 3px rgb(82 184 140 / 12%); }
 .status-dot.actor-transition { background: #e6aa54; }
@@ -76,12 +79,6 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .sidebar-empty { padding: 25px 12px; text-align: center; color: #6f767e; font-size: 13px; line-height: 1.8; }
 .sidebar-empty span, .sidebar-empty button { display: block; width: 100%; }
 .sidebar-empty button { border: 0; color: #cf8061; background: transparent; margin-top: 6px; font-size: 13px; }
-.archived-list { padding: 0 10px 10px; border-top: 1px solid var(--sidebar-line); }
-.archived-list summary { display: flex; align-items: center; gap: 7px; padding: 15px 11px 8px; color: #777e86; cursor: pointer; list-style: none; font-size: 12px; }
-.archived-list summary::-webkit-details-marker { display: none; }
-.archived-list summary::before { content: "›"; font-size: 16px; transition: transform .15s; }
-.archived-list[open] summary::before { transform: rotate(90deg); }
-.archived-list summary small { margin-left: auto; }
 .sidebar-footer { margin-top: auto; min-height: 78px; display: flex; align-items: center; justify-content: space-between; padding: 12px 17px 12px 21px; border-top: 1px solid var(--sidebar-line); }
 .server-state { display: flex; align-items: center; gap: 10px; }
 .server-state strong { display: block; font-size: 16px; font-weight: 550; color: #d3d7da; }
