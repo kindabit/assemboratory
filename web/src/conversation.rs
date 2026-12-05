@@ -6,10 +6,10 @@ use std::{
 };
 
 use leptos::{html, prelude::*};
-use wasm_bindgen::JsCast;
 
 use crate::{
     api::request_animation_frame,
+    markdown::MarkdownRenderer,
     models::{
         AgentEvent, AgentSnapshot, AsyncToolCallInfo, ConnectionStatus, Message, MessageType,
         ModelDelta, ModelUsage, PendingInteraction,
@@ -24,6 +24,7 @@ type RenderCallback = Rc<dyn Fn()>;
 struct FrameScheduler {
     requested: bool,
     last_flush: f64,
+    interval_ms: f64,
     jobs: HashMap<String, RenderCallback>,
 }
 
@@ -32,6 +33,7 @@ impl Default for FrameScheduler {
         Self {
             requested: false,
             last_flush: -FRAME_INTERVAL_MS,
+            interval_ms: FRAME_INTERVAL_MS,
             jobs: HashMap::new(),
         }
     }
@@ -46,7 +48,7 @@ fn request_scheduler_frame() {
     request_animation_frame(|timestamp| {
         let jobs = FRAME_SCHEDULER.with(|scheduler| {
             let mut scheduler = scheduler.borrow_mut();
-            if timestamp - scheduler.last_flush < FRAME_INTERVAL_MS {
+            if timestamp - scheduler.last_flush < scheduler.interval_ms {
                 request_scheduler_frame();
                 return Vec::new();
             }
@@ -58,9 +60,19 @@ fn request_scheduler_frame() {
                 .map(|(_, callback)| callback)
                 .collect()
         });
+        let started = js_sys::Date::now();
         for callback in jobs {
             callback();
         }
+        let elapsed = js_sys::Date::now() - started;
+        FRAME_SCHEDULER.with(|scheduler| {
+            let mut scheduler = scheduler.borrow_mut();
+            if elapsed > 12.0 {
+                scheduler.interval_ms = (scheduler.interval_ms + 4.0).min(100.0);
+            } else if elapsed < 6.0 {
+                scheduler.interval_ms = (scheduler.interval_ms - 2.0).max(FRAME_INTERVAL_MS);
+            }
+        });
     });
 }
 
@@ -86,6 +98,8 @@ struct ToolCallBuffer {
 struct LiveState {
     pending_cot: String,
     pending_output: String,
+    cot_md: MarkdownRenderer,
+    output_md: MarkdownRenderer,
     tools: BTreeMap<i64, ToolCallBuffer>,
     tools_dirty: bool,
     usage: Option<ModelUsage>,
@@ -343,6 +357,11 @@ impl Conversation {
                     self.clear_live();
                 } else {
                     (self.render_callback)();
+                    {
+                        let mut live = self.live.borrow_mut();
+                        live.cot_md.finish();
+                        live.output_md.finish();
+                    }
                     self.live_note.set(if is_error {
                         "输出异常中断 · 以下为未落库的部分内容".to_owned()
                     } else {
@@ -396,13 +415,18 @@ impl Conversation {
     }
 
     fn clear_live(&self) {
-        *self.live.borrow_mut() = LiveState::default();
         self.clear_live_nodes();
+        *self.live.borrow_mut() = LiveState::default();
         self.live_visible.set(false);
         self.live_note.set(String::new());
     }
 
     fn clear_live_nodes(&self) {
+        {
+            let mut live = self.live.borrow_mut();
+            live.cot_md.destroy();
+            live.output_md.destroy();
+        }
         let nodes = self.nodes();
         if let Some(node) = nodes.cot.get_untracked() {
             node.set_text_content(None);
@@ -440,7 +464,7 @@ fn make_render_callback(
         let Some(live) = live.upgrade() else {
             return;
         };
-        let (cot, output, tools, usage) = {
+        let (tools, usage) = {
             let mut live = live.borrow_mut();
             let cot = std::mem::take(&mut live.pending_cot);
             let output = std::mem::take(&mut live.pending_output);
@@ -456,11 +480,20 @@ fn make_render_callback(
             } else {
                 None
             };
-            (cot, output, tools, usage)
+            if let Some(node) = cot_node.get_untracked() {
+                live.cot_md.attach(node.into());
+            }
+            if let Some(node) = output_node.get_untracked() {
+                live.output_md.attach(node.into());
+            }
+            if !cot.is_empty() {
+                live.cot_md.push(&cot);
+            }
+            if !output.is_empty() {
+                live.output_md.push(&output);
+            }
+            (tools, usage)
         };
-
-        append_text(cot_node, &cot);
-        append_text(output_node, &output);
         if let Some(tools) = tools
             && let Some(node) = tools_node.get_untracked()
         {
@@ -479,24 +512,6 @@ fn make_render_callback(
             node.set_scroll_top(node.scroll_height());
         }
     })
-}
-
-fn append_text(node_ref: NodeRef<html::Div>, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    if let Some(node) = node_ref.get_untracked() {
-        if let Some(last_child) = node.last_child()
-            && let Ok(text_node) = last_child.dyn_into::<web_sys::Text>()
-        {
-            let _ = text_node.append_data(text);
-            return;
-        }
-        if let Some(document) = web_sys::window().and_then(|window| window.document()) {
-            let text_node = document.create_text_node(text);
-            let _ = node.append_child(text_node.unchecked_ref());
-        }
-    }
 }
 
 fn render_tools(tools: &BTreeMap<i64, ToolCallBuffer>) -> String {
@@ -735,5 +750,13 @@ mod tests {
         assert!(conversation.live.borrow().has_content);
         // 最后一帧会同步 drain 到 DOM；native 测试没有 DOM，但仍验证 flush 语义。
         assert!(conversation.live.borrow().pending_output.is_empty());
+        let live = conversation.live.borrow();
+        assert_eq!(live.output_md.text(), "partial");
+        assert_eq!(
+            live.output_md
+                .last_document()
+                .map(|document| document.blocks.len()),
+            Some(1)
+        );
     }
 }

@@ -19,6 +19,7 @@ use crate::{
     api::{self, SseConnection, SseItem, drain_receiver, request_animation_frame},
     app::{AppState, Modal},
     conversation::Conversation,
+    markdown::MarkdownView,
     models::{ActorState, Agent, AgentCommand, AgentEvent, Message, MessageType},
     settings::{SendMode, TabMode},
 };
@@ -336,10 +337,10 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                         </div>
                         <section class="live-cot">
                             <label>"思考过程"</label>
-                            <div class="stream-text cot-text" node_ref=nodes.cot></div>
+                            <div class="stream-text cot-text markdown-body" node_ref=nodes.cot></div>
                         </section>
                         <section class="live-output">
-                            <div class="stream-text output-text" node_ref=nodes.output></div>
+                            <div class="stream-text output-text markdown-body" node_ref=nodes.output></div>
                         </section>
                         <pre class="live-tools" node_ref=nodes.tools></pre>
                         <div class="live-usage" node_ref=nodes.usage></div>
@@ -893,6 +894,12 @@ fn MessageCard(message: Arc<Message>, inbox: bool) -> impl IntoView {
         MessageType::ToolCall => message.tool_arguments.clone().unwrap_or_default(),
         _ => message.text.clone().unwrap_or_default(),
     };
+    let markdown = matches!(message.message_type, MessageType::Output | MessageType::Cot);
+    let text_view = if markdown {
+        view! { <div class="message-text markdown-message"><MarkdownView text=text.clone() /></div> }.into_any()
+    } else {
+        view! { <div class="message-text">{text.clone()}</div> }.into_any()
+    };
     let tool_id = message.tool_call_id.clone();
     let time = format_time(message.created_at);
     let has_cut_in = RwSignal::new(message.cut_in);
@@ -945,7 +952,7 @@ fn MessageCard(message: Arc<Message>, inbox: bool) -> impl IntoView {
             <time>{time}</time>
         </div>
         {tool_id.map(|id| view! { <code class="tool-call-id">{id}</code> })}
-        <div class="message-text">{text}</div>
+        {text_view}
         <MediaList medias=message.medias.clone() />
         {cut_in_error_view}
     };

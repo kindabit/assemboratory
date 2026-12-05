@@ -10,6 +10,9 @@ web/
     Trunk.toml # 构建、开发服务器及 /api 代理配置
     index.html # Trunk HTML 入口
     styles.css # 全局样式、分屏布局与响应式样式
+    styles/markdown.css # Markdown 正文、代码块、公式、表格与图表样式
+    vendor/ # katex.min.js/.css 与 mermaid.min.js（Trunk 复制）
+    fonts/ # KaTeX 字体（Trunk copy-dir）
     AGENTS.md # 本文档
     src/
         main.rs # WASM 入口与 Leptos 挂载
@@ -23,6 +26,21 @@ web/
             interaction.rs # 工具交互的渲染与结算
             media.rs # 历史小图、原文件预览与下载
         conversation.rs # 快照/事件合并与共享 30fps DOM 调度
+        markdown/
+            mod.rs # 公开 API：MarkdownRenderer / MarkdownView
+            document.rs # 扣留、愈合、全量解析、块签名 diff（纯逻辑）
+            segment.rs # pulldown-cmark → 顶层块、范围、签名（纯逻辑）
+            heal.rs # remend 集成 + 强调定界符匹配与愈合（纯逻辑）
+            cjk.rs # CJK 强调、裸链接（纯逻辑）
+            emoji.rs # emoji 短码（纯逻辑）
+            model.rs # RenderNode 树与事件映射（纯逻辑）
+            sanitize.rs # URL、属性、SVG 白名单（纯逻辑）
+            highlight.rs # syntect 适配与缓存
+            dom.rs # web-sys 增量挂载、代码块快路径、复制按钮
+            math.rs # KaTeX 适配
+            diagram.rs # mermaid 懒加载、渲染与竞态保护
+            icons.rs # Lucide 图标常量
+            view.rs # MarkdownView（历史消息）
         models.rs # 与后端对应的 DTO 和事件类型
         settings.rs # 编辑器设置及 localStorage 持久化
 ```
@@ -69,6 +87,20 @@ cargo run --release
 每个 Agent 面板都严格执行：**建立 SSE 订阅并启动读取 → 请求快照 → 合并初始化期间缓存的事件**。服务端在订阅成功时立即发送不含数据的 SSE 注释，避免 Firefox 等到 keep-alive 才完成 `fetch()`。消息与 inbox 按 ID 去重；若快照已包含一次推理的最终消息，则合并时丢弃对应的临时 delta，防止重复显示。
 
 所有 Agent 共用一个 `requestAnimationFrame` 调度器，每个 Agent 最多约 30 次/秒写 DOM。Cot 与 Output 在一个渲染帧内先合并 delta，再追加 Text 节点；不会在每个 delta 上重建消息列表或替换完整长文本。消息卡片使用 `content-visibility: auto` 跳过不可见内容的绘制，用户向上翻阅时停止自动跟随滚动。断线、SSE lag 或解码错误会触发“重新订阅 + 重新快照”的恢复流程；关闭分屏会主动取消 SSE。
+
+调度器会记录一帧内所有 Agent 渲染回调的耗时：超过约 12ms 时临时拉长帧间隔，恢复后再逐步回到 30fps。
+
+## Markdown 增量渲染
+
+Agent 的 Output/Cot 与历史消息都经过 `markdown/`：每帧对缓冲文本做一次全量 `pulldown-cmark` 解析，按顶层块计算双哈希签名，只重建第一个变化块及其后的 DOM。未闭合的代码围栏用 `Text::append_data` 追加，保留选区和滚动位置。
+
+流式愈合只作用于最后一个块：`heal.rs` 调用 `remend` 处理链接、行内代码、块级公式、setext 标题、单波浪号和比较运算符，并移植上游的强调定界符匹配来闭合粗体/斜体/删除线；代码块不愈合。`document.rs` 还会扣留裸列表标记、未完成的围栏行和正在输入的表格分隔行，避免闪烁。
+
+`cjk.rs` 在 `Text` 事件上处理 CJK 强调（如 `**注意：**中文`、`中文_斜体_中文`）、裸链接（`http(s)://`、`www.`、`mailto:`）与 CJK 标点边界；`emoji.rs` 把 `:rocket:` 替换为 🚀。这两步只作用于正文文本，不进入代码、行内代码或数学。
+
+富块：闭合的代码围栏用 syntect 高亮并带语言标签/复制按钮；公式通过 `vendor/katex.min.js` 渲染；mermaid 只在围栏闭合后懒加载 `vendor/mermaid.min.js`，以 `securityLevel: "strict"` 渲染并净化 SVG；表格横向滚动；脚注、任务列表、GFM 提示块和图片（懒加载、`no-referrer`）都有对应结构。原始 HTML 一律按文本转义，链接/图片 URL 走白名单。mermaid 使用 `base` 主题和工作台米色/砖红/绿色调色板，gitGraph 分支、mindmap 分层和流程图节点都统一配色；SVG 净化后仍保留内部样式。
+
+纯逻辑模块（`document`、`segment`、`heal`、`cjk`、`emoji`、`model`、`sanitize`）不依赖 DOM，`cargo test` 在主机上验证分块无关性、最终一致性、无未闭合标记、安全清单与性能护栏。第三方来源与许可见 `src/markdown/THIRD_PARTY_NOTICES.md`。
 
 待结算的工具交互与异步工具调用一样按 ID 去重合并：快照提供初始列表，`NewInteraction` / `InteractionResolved` 事件增量更新。交互按变体渲染在对应 Agent 分屏的异步工具列表下方，用户操作后调用 `POST /agent/resolve-tool-interaction` 结算，结算成功后卡片随 `InteractionResolved` 事件消失，期间按钮保持禁用。
 

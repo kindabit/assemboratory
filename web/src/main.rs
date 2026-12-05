@@ -3,6 +3,7 @@ mod app;
 mod attachments;
 mod components;
 mod conversation;
+mod markdown;
 mod models;
 mod settings;
 

@@ -5,7 +5,7 @@ public_url = "/"
 filehash = true
 
 [watch]
-watch = ["src", "styles.css", "index.html"]
+watch = ["src", "styles.css", "styles", "vendor", "fonts", "index.html"]
 
 [serve]
 addresses = ["127.0.0.1"]
