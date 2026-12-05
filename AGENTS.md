@@ -29,7 +29,7 @@ src/
         provider.rs # 推理服务接口访问
         secret_store.rs # 操作系统 keyring
         server_event_hub.rs # 单 topic “服务端 -> 客户端”服务器事件广播
-        tool_store.rs # 工具清单与工具调用
+        tool_store.rs # 工具清单、工具交互、工具预检与工具调用
     system/
         accepted_request.rs # 请求去重
         agent_preset.rs # Agent Preset 的增删改查
@@ -40,6 +40,7 @@ src/
         listen_server_event.rs # 监听服务器事件、获取 Agent 列表
         message_agent.rs # 向 Agent 发送消息与启动 Actor
         provider.rs # Provider 元数据获取
+        tool_interaction.rs # 工具交互的结算与查询
     entrance.rs
     lib.rs
     logging.rs

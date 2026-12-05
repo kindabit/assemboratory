@@ -7,6 +7,7 @@ pub mod listen_agent_event;
 pub mod listen_server_event;
 pub mod message_agent;
 pub mod provider;
+pub mod tool_interaction;
 
 use std::sync::{Arc, OnceLock};
 
@@ -242,6 +243,8 @@ impl System {
     /// 状态；Running Actor 可以进入 NoActor，也可以响应已有命令进入 Paused 或 Stopped。
     /// 数据库检查失败会转为立即关闭信号，避免入口永久等待。
     pub async fn run_safe_shutdown_polling(&self) {
+        // 交互只存在于内存：先让所有等待交互的 Actor 拿到 Error，它们会按异常失败流程请求立即关闭。
+        self.tool_store().abort_interactions().await;
         loop {
             match self.has_active_actors().await {
                 Ok(true) => tokio::time::sleep(SAFE_SHUTDOWN_POLL_INTERVAL).await,
@@ -293,6 +296,8 @@ impl System {
 
         // 先取消并等待巡检，避免关闭数据库后仍有保活请求访问 System。
         self.cache_heartbeat.shutdown().await;
+        // 撤回尚未结算的交互，避免等待交互的 Actor 在数据库关闭后继续访问 System。
+        self.tool_store().abort_interactions().await;
         // 中止异步工具且不投递结果；其 Shell 进程树由工具 Future 的 Drop 清理。
         self.async_tool_supervisor().shutdown().await;
         self.agent_command_hub.clear_all().await;

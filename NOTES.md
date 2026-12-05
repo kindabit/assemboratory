@@ -1,8 +1,5 @@
-读取媒体文件的工具
-模型的系统提示词应该包含输入模态
-
 agent 之间的可见性， agent 之间互相发送消息
-WebFetch 、 Grep 、 Glob 、 Edit 、 Write 、 WebSearch 、 Question 、 Skill 、 MCP 、 Automation
+WebFetch 、 Grep 、 Glob 、 Edit 、 Write 、 WebSearch 、 Question 、 Skill 、 MCP 、 Automation 、 Todo
 会话内检索（在做完上下文压缩以后再做）
 Code Mode
 增量渲染 markdown

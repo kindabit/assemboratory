@@ -370,6 +370,22 @@ pub async fn cancel_async_tool(
     .await
 }
 
+pub async fn resolve_tool_interaction(
+    agent_id: &str,
+    interaction_id: i64,
+    interaction_result: &crate::models::InteractionResult,
+) -> Result<(), ApiError> {
+    post_mutation_unit(
+        "/agent/resolve-tool-interaction",
+        &serde_json::json!({
+            "agent_id": agent_id,
+            "interaction_id": interaction_id,
+            "interaction_result": interaction_result,
+        }),
+    )
+    .await
+}
+
 pub async fn message_agent(
     agent_id: &str,
     text: &str,

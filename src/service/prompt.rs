@@ -126,6 +126,15 @@ pub fn fill_tool_cancel(tool_name: &str, tool_title: Option<&str>) -> String {
     )
 }
 
+pub fn fill_tool_rejected(tool_name: &str, tool_title: Option<&str>, body: &str) -> String {
+    fill_tool_template(
+        include_str!("./prompt/tool_rejected.md"),
+        tool_name,
+        tool_title,
+        body,
+    )
+}
+
 pub fn fill_tool_receipt() -> String {
     include_str!("./prompt/tool_receipt.md").to_string()
 }
@@ -172,6 +181,14 @@ mod tests {
         assert_eq!(
             fill_tool_cancel("shell", Some("build")),
             "（工具被取消：shell/build）"
+        );
+        assert_eq!(
+            fill_tool_rejected("shell", Some("build"), "too risky"),
+            "（工具被拒绝：shell/build）\ntoo risky"
+        );
+        assert_eq!(
+            fill_tool_rejected("shell", None, ""),
+            "（工具被拒绝：shell）"
         );
     }
 

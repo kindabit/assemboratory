@@ -5,7 +5,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, text_error,
+        RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction,
+        no_preflight, text_error,
     },
 };
 
@@ -42,6 +43,8 @@ pub fn command_child_agent() -> ToolDefinition {
             "additionalProperties": false
         }),
         exec,
+        interact: no_interaction,
+        preflight: no_preflight,
     }
 }
 

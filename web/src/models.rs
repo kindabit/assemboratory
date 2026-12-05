@@ -219,12 +219,37 @@ pub struct AsyncToolCallInfo {
     pub tool_parameter: String,
 }
 
+/// 与后端 serde 的默认 externally-tagged 表示保持一致。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Interaction {
+    Approval { message: String },
+    None,
+}
+
+/// 与后端 serde 的默认 externally-tagged 表示保持一致。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InteractionResult {
+    Approval {
+        is_approved: bool,
+        reject_reason: String,
+    },
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingInteraction {
+    pub interaction_id: i64,
+    pub interaction: Interaction,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentSnapshot {
     pub message: Vec<Message>,
     pub inbox: Vec<Message>,
     #[serde(rename = "asyncToolCalls", default)]
     pub async_tool_calls: Vec<AsyncToolCallInfo>,
+    #[serde(default)]
+    pub interactions: Vec<PendingInteraction>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -281,6 +306,8 @@ pub enum AgentEvent {
     AsyncToolExecStarted { async_tool_info: AsyncToolCallInfo },
     AsyncToolExecFinished { async_tool_execution_id: String },
     FinalOutput,
+    NewInteraction { interaction: PendingInteraction },
+    InteractionResolved { interaction_id: i64 },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -377,6 +404,53 @@ mod tests {
             event,
             AgentEvent::NewInbox { inbox } if inbox.cut_in
         ));
+    }
+
+    #[test]
+    fn interaction_events_match_backend_externally_tagged_json() {
+        let event: AgentEvent = serde_json::from_value(json!({
+            "NewInteraction": {
+                "interaction": {
+                    "interaction_id": 7,
+                    "interaction": { "Approval": { "message": "run shell" } }
+                }
+            }
+        }))
+        .unwrap();
+        let AgentEvent::NewInteraction { interaction } = event else {
+            panic!("unexpected event");
+        };
+        assert_eq!(interaction.interaction_id, 7);
+        assert_eq!(
+            interaction.interaction,
+            Interaction::Approval {
+                message: "run shell".to_owned()
+            }
+        );
+
+        let event: AgentEvent =
+            serde_json::from_value(json!({ "InteractionResolved": { "interaction_id": 7 } }))
+                .unwrap();
+        assert!(matches!(
+            event,
+            AgentEvent::InteractionResolved { interaction_id } if interaction_id == 7
+        ));
+
+        let result: InteractionResult = serde_json::from_value(json!({
+            "Approval": { "is_approved": false, "reject_reason": "too risky" }
+        }))
+        .unwrap();
+        assert_eq!(
+            result,
+            InteractionResult::Approval {
+                is_approved: false,
+                reject_reason: "too risky".to_owned()
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(InteractionResult::None).unwrap(),
+            json!("None")
+        );
     }
 
     #[test]

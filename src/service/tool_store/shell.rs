@@ -7,7 +7,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, text_error,
+        Interaction, InteractionResult, RawToolResult, ToolDefinition, ToolExecOutcome,
+        ToolExecResult, rejected_by_approval, text_error,
     },
 };
 
@@ -118,6 +119,8 @@ pub(super) fn shell(shells: &[ShellSpec]) -> ToolDefinition {
             "additionalProperties": false
         }),
         exec,
+        interact,
+        preflight,
     }
 }
 
@@ -127,7 +130,7 @@ fn exec(
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    match prepare(system, parameters) {
+    match prepare(system, &parameters) {
         Ok((spec, command, true)) => ToolExecOutcome::Async {
             title: String::new(),
             receipt: RawToolResult {
@@ -143,7 +146,43 @@ fn exec(
     }
 }
 
-fn prepare(system: System, parameters: Value) -> Result<(ShellSpec, String, bool), String> {
+/// shell 调用需要真实用户审批；参数非法时工具不会产生任何副作用，不需要审批
+fn interact(system: System, _agent_id: String, parameters: &Value) -> Interaction {
+    match prepare(system, parameters) {
+        Ok((spec, command, is_async)) => Interaction::Approval {
+            message: approval_message(&spec.name, &command, is_async),
+        },
+        Err(_) => Interaction::None,
+    }
+}
+
+fn approval_message(shell: &str, command: &str, is_async: bool) -> String {
+    let mut message = format!("Shell：{shell}\n命令：\n{command}");
+    if is_async {
+        message.push_str("\n\n该命令以异步方式执行，执行结果会在完成后作为新的用户消息返回");
+    }
+    message
+}
+
+/// 审批被拒绝时返回被拒绝的结果，工具不会被执行
+fn preflight(
+    _system: System,
+    _agent_id: String,
+    parameters: &Value,
+    interaction_result: InteractionResult,
+) -> Option<RawToolResult> {
+    let InteractionResult::Approval {
+        is_approved,
+        reject_reason,
+    } = interaction_result
+    else {
+        // 参数非法时 interact 不发起审批，工具不会产生任何副作用，交给 exec 产出参数错误
+        return None;
+    };
+    rejected_by_approval("shell", parameters, is_approved, reject_reason)
+}
+
+fn prepare(system: System, parameters: &Value) -> Result<(ShellSpec, String, bool), String> {
     let Some(parameters) = parameters.as_object() else {
         return Err("参数非法，工具参数必须是 JSON 对象".to_owned());
     };
@@ -696,17 +735,17 @@ mod tests {
             "command": "echo test",
             "is_async": false
         });
-        assert!(prepare(system.clone(), base).is_ok());
+        assert!(prepare(system.clone(), &base).is_ok());
         let mut asynchronous = json!({
             "shell": spec.name.clone(),
             "command": "echo test",
             "is_async": true
         });
-        assert!(prepare(system.clone(), asynchronous.clone()).is_err());
+        assert!(prepare(system.clone(), &asynchronous).is_err());
         asynchronous["title"] = Value::String("bad\ntitle".to_owned());
-        assert!(prepare(system.clone(), asynchronous.clone()).is_err());
+        assert!(prepare(system.clone(), &asynchronous).is_err());
         asynchronous["title"] = Value::String("test title".to_owned());
-        assert!(prepare(system, asynchronous).is_ok());
+        assert!(prepare(system, &asynchronous).is_ok());
     }
 
     #[tokio::test]
@@ -730,5 +769,97 @@ mod tests {
             .expect("Shell cancellation timed out")
             .unwrap();
         assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn interaction_requests_approval_only_for_valid_parameters() {
+        let Some(spec) = detect_shells().into_iter().next() else {
+            return;
+        };
+        let system = System::new("sqlite::memory:").await.unwrap();
+        let valid = json!({
+            "shell": spec.name.clone(),
+            "command": "echo test",
+            "is_async": false
+        });
+        let Interaction::Approval { message } =
+            interact(system.clone(), "agent".to_owned(), &valid)
+        else {
+            panic!("a valid Shell call must request approval");
+        };
+        assert!(message.contains(&spec.name));
+        assert!(message.contains("echo test"));
+        assert!(!message.contains("异步"));
+
+        let asynchronous = json!({
+            "shell": spec.name.clone(),
+            "command": "echo test",
+            "is_async": true,
+            "title": "test title"
+        });
+        let Interaction::Approval { message } =
+            interact(system.clone(), "agent".to_owned(), &asynchronous)
+        else {
+            panic!("a valid asynchronous Shell call must request approval");
+        };
+        assert!(message.contains("异步"));
+
+        // 参数非法时工具不会产生任何副作用，不需要审批
+        for invalid in [
+            json!(null),
+            json!({ "command": "echo test", "is_async": false }),
+            json!({ "shell": "not-a-shell", "command": "echo test", "is_async": false }),
+            json!({ "shell": spec.name.clone(), "command": "echo test", "is_async": true }),
+        ] {
+            assert!(matches!(
+                interact(system.clone(), "agent".to_owned(), &invalid),
+                Interaction::None
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_short_circuits_only_a_rejected_approval() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        let parameters = json!({
+            "shell": "sh",
+            "command": "echo test",
+            "is_async": true,
+            "title": "test title"
+        });
+        let rejected = preflight(
+            system.clone(),
+            "agent".to_owned(),
+            &parameters,
+            InteractionResult::Approval {
+                is_approved: false,
+                reject_reason: "太危险".to_owned(),
+            },
+        )
+        .expect("a rejected approval must not execute the tool");
+        assert_eq!(rejected.text, "（工具被拒绝：shell/test title）\n太危险");
+        assert!(rejected.media_list.is_empty());
+
+        assert!(
+            preflight(
+                system.clone(),
+                "agent".to_owned(),
+                &parameters,
+                InteractionResult::Approval {
+                    is_approved: true,
+                    reject_reason: String::new(),
+                },
+            )
+            .is_none()
+        );
+        assert!(
+            preflight(
+                system,
+                "agent".to_owned(),
+                &parameters,
+                InteractionResult::None
+            )
+            .is_none()
+        );
     }
 }

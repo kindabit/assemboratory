@@ -8,6 +8,7 @@ mod listen_agent_event;
 mod listen_server_event;
 mod message_agent;
 mod provider;
+mod resolve_tool_interaction;
 mod user_message_cut_in;
 
 #[cfg(test)]
@@ -106,6 +107,10 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
         .route(
             "/agent/cancel-async-tool",
             post(cancel_async_tool::cancel_async_tool),
+        )
+        .route(
+            "/agent/resolve-tool-interaction",
+            post(resolve_tool_interaction::resolve_tool_interaction),
         )
         .route(
             "/agent/listen-agent-event",

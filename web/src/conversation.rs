@@ -12,7 +12,7 @@ use crate::{
     api::request_animation_frame,
     models::{
         AgentEvent, AgentSnapshot, AsyncToolCallInfo, ConnectionStatus, Message, MessageType,
-        ModelDelta, ModelUsage,
+        ModelDelta, ModelUsage, PendingInteraction,
     },
 };
 
@@ -103,6 +103,7 @@ pub struct Conversation {
     pub messages: RwSignal<Vec<Arc<Message>>>,
     pub inbox: RwSignal<Vec<Arc<Message>>>,
     pub async_tool_calls: RwSignal<Vec<Arc<AsyncToolCallInfo>>>,
+    pub interactions: RwSignal<Vec<Arc<PendingInteraction>>>,
     pub connection: RwSignal<ConnectionStatus>,
     pub live_visible: RwSignal<bool>,
     pub live_note: RwSignal<String>,
@@ -147,6 +148,7 @@ impl Conversation {
             messages: RwSignal::new(Vec::new()),
             inbox: RwSignal::new(Vec::new()),
             async_tool_calls: RwSignal::new(Vec::new()),
+            interactions: RwSignal::new(Vec::new()),
             connection: RwSignal::new(ConnectionStatus::Connecting),
             live_visible: RwSignal::new(false),
             live_note: RwSignal::new(String::new()),
@@ -181,6 +183,8 @@ impl Conversation {
                 .map(Arc::new)
                 .collect(),
         );
+        self.interactions
+            .set(snapshot.interactions.into_iter().map(Arc::new).collect());
         self.clear_live();
         self.schedule_scroll();
     }
@@ -254,6 +258,21 @@ impl Conversation {
                 self.async_tool_calls.update(|calls| {
                     calls.retain(|call| call.async_tool_execution_id != async_tool_execution_id);
                 });
+            }
+            AgentEvent::NewInteraction { interaction } => {
+                self.interactions.update(|items| {
+                    if !items
+                        .iter()
+                        .any(|item| item.interaction_id == interaction.interaction_id)
+                    {
+                        items.push(Arc::new(interaction));
+                        items.sort_by_key(|item| item.interaction_id);
+                    }
+                });
+            }
+            AgentEvent::InteractionResolved { interaction_id } => {
+                self.interactions
+                    .update(|items| items.retain(|item| item.interaction_id != interaction_id));
             }
             AgentEvent::InferenceStarted => {
                 self.clear_live_nodes();
@@ -571,6 +590,47 @@ mod tests {
         }
     }
 
+    fn pending_interaction(interaction_id: i64) -> PendingInteraction {
+        PendingInteraction {
+            interaction_id,
+            interaction: crate::models::Interaction::Approval {
+                message: format!("approve {interaction_id}"),
+            },
+        }
+    }
+
+    #[test]
+    fn interaction_snapshot_and_events_are_merged_idempotently() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(AgentSnapshot {
+            message: Vec::new(),
+            inbox: Vec::new(),
+            async_tool_calls: Vec::new(),
+            interactions: vec![pending_interaction(1)],
+        });
+        conversation.apply_live_event(AgentEvent::NewInteraction {
+            interaction: pending_interaction(1),
+        });
+        conversation.apply_live_event(AgentEvent::NewInteraction {
+            interaction: pending_interaction(3),
+        });
+        conversation.apply_live_event(AgentEvent::NewInteraction {
+            interaction: pending_interaction(2),
+        });
+        conversation.apply_live_event(AgentEvent::InteractionResolved { interaction_id: 1 });
+
+        conversation.interactions.with_untracked(|items| {
+            assert_eq!(
+                items
+                    .iter()
+                    .map(|item| item.interaction_id)
+                    .collect::<Vec<_>>(),
+                [2, 3]
+            );
+        });
+    }
+
     #[test]
     fn async_tool_snapshot_and_events_are_merged_idempotently() {
         let _owner = Owner::new();
@@ -579,6 +639,7 @@ mod tests {
             message: Vec::new(),
             inbox: Vec::new(),
             async_tool_calls: vec![async_tool("first")],
+            interactions: Vec::new(),
         });
         conversation.apply_live_event(AgentEvent::AsyncToolExecStarted {
             async_tool_info: async_tool("first"),
@@ -604,6 +665,7 @@ mod tests {
             message: vec![output_message(1, "hello")],
             inbox: Vec::new(),
             async_tool_calls: Vec::new(),
+            interactions: Vec::new(),
         });
         conversation.merge_bootstrap_events(vec![
             AgentEvent::InferenceStarted,

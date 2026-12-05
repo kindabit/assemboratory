@@ -137,6 +137,23 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .async-tool-copy code { grid-column: 1 / -1; overflow: hidden; color: #8b8e82; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .async-tool-item > button { flex: 0 0 auto; padding: 3px 9px; border: 1px solid #ddcfc3; border-radius: 4px; color: #a05748; background: transparent; font-size: 11px; }
 .async-tool-item > button:hover { background: #f4e8df; }
+.interaction-list { flex: 0 0 auto; max-height: 260px; overflow-y: auto; padding: 8px 20px; border-bottom: 1px solid #ecd9c8; background: #fdf6ec; }
+.interaction-item { display: grid; gap: 6px; padding: 4px 0; }
+.interaction-item + .interaction-item { border-top: 1px solid #f0e2d3; }
+.interaction-heading { display: flex; align-items: baseline; gap: 8px; }
+.interaction-heading strong { color: #8a5a3c; font-size: 12px; }
+.interaction-heading span { color: #a0795e; font-size: 11px; }
+.interaction-message { max-height: 160px; margin: 0; padding: 6px 8px; overflow: auto; border: 1px solid #eadfce; border-radius: 4px; color: #4a4e45; background: #fffffc; font: 11px/1.6 ui-monospace, "Cascadia Code", "PingFang SC", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.interaction-reason { width: 100%; padding: 5px 8px; border: 1px solid #ddcfc3; border-radius: 4px; outline: 0; resize: vertical; color: #343831; background: #fffffc; font-family: inherit; font-size: 12px; line-height: 1.5; }
+.interaction-reason:focus { border-color: #c9a18f; }
+.interaction-reason:disabled { color: #a0a298; background: #f6f3ec; }
+.interaction-actions { display: flex; gap: 8px; }
+.interaction-actions button { padding: 3px 14px; border: 1px solid #ddcfc3; border-radius: 4px; background: transparent; font-size: 11px; }
+.interaction-actions button.approve { border-color: #b9cfae; color: #4f6b3c; }
+.interaction-actions button.approve:hover { background: #eef4e8; }
+.interaction-actions button.reject { color: #a05748; }
+.interaction-actions button.reject:hover { background: #f4e8df; }
+.interaction-actions button:disabled { opacity: .55; cursor: default; }
 .agent-error { flex: 0 0 auto; display: flex; gap: 8px; padding: 8px 20px; color: #a34841; background: #faece8; border-bottom: 1px solid #efd6cf; font-size: 12px; line-height: 1.5; }
 .agent-error strong { flex: 0 0 auto; }
 .agent-error span { overflow-wrap: anywhere; }

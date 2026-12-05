@@ -5,7 +5,7 @@ use thiserror::Error;
 use tokio::sync::{RwLock, broadcast};
 
 use crate::{
-    service::persistence::derived::AsyncToolCallInfo,
+    service::{persistence::derived::AsyncToolCallInfo, tool_store::PendingInteraction},
     types::{AbstractMessageType, ModelResponseDelta},
 };
 
@@ -83,6 +83,12 @@ pub enum AgentEvent {
     },
     /// Agent 在最终 Output 已落库且没有更多待处理 User 后自然结束本轮工作。
     FinalOutput,
+    NewInteraction {
+        interaction: PendingInteraction,
+    },
+    InteractionResolved {
+        interaction_id: i64,
+    },
 }
 
 const TOPIC_CAPACITY: usize = 1024;

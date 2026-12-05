@@ -5,7 +5,9 @@ use crate::{
     System,
     service::{
         persistence::derived::AgentPresetSanitized,
-        tool_store::{ToolDefinition, ToolExecOutcome, text_error, text_result},
+        tool_store::{
+            ToolDefinition, ToolExecOutcome, no_interaction, no_preflight, text_error, text_result,
+        },
     },
 };
 
@@ -18,6 +20,8 @@ pub fn list_agent_presets() -> ToolDefinition {
             "description": "参数被忽略"
         }),
         exec,
+        interact: no_interaction,
+        preflight: no_preflight,
     }
 }
 

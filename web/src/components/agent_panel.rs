@@ -23,7 +23,7 @@ use crate::{
     settings::{SendMode, TabMode},
 };
 
-use super::{dialogs::format_bytes, media::MediaList};
+use super::{dialogs::format_bytes, interaction::InteractionList, media::MediaList};
 
 /// 是否存在直接子 Agent。与服务端 `delete_agent` 的判定一致：不区分子级是否归档。
 pub fn has_child_agents(agents: &[Agent], agent_id: &str) -> bool {
@@ -199,6 +199,7 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
     };
 
     let close_id = agent_id.clone();
+    let interaction_agent_id = agent_id.clone();
     view! {
         <section class="agent-panel" aria_label=move || format!("{} 的对话", current_agent.get().name)>
             <header class="panel-header">
@@ -288,6 +289,8 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                     }
                 />
             </div>
+
+            <InteractionList agent_id=interaction_agent_id interactions=conversation.interactions />
 
             <div class="agent-error" hidden=move || current_agent.get().error.is_none()>
                 <strong>"Actor 错误"</strong>

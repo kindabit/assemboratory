@@ -12,7 +12,7 @@ use crate::{
         persistence::entity,
         provider,
         provider_store::types::{Format, Preset},
-        tool_store::{RawToolResult, ToolExecResult, ToolStoreExecuteError},
+        tool_store::{InteractionResult, RawToolResult, ToolExecResult, ToolStoreExecuteError},
     },
     system::System,
     types::{
@@ -191,6 +191,36 @@ async fn push_command(system: &System, agent_id: &str, command: AgentCommand) {
         .push(agent_id, command)
         .await
         .unwrap();
+}
+
+/// 等待 shell 的审批交互登记完成并按给定决定结算，返回 interaction_id
+async fn resolve_shell_approval(system: &System, agent_id: &str, is_approved: bool) -> i64 {
+    let interaction_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(pending) = system.list_tool_interactions(agent_id).await.first() {
+                break pending.interaction_id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the Shell approval interaction was never registered");
+    system
+        .resolve_tool_interaction(
+            agent_id,
+            interaction_id,
+            InteractionResult::Approval {
+                is_approved,
+                reject_reason: if is_approved {
+                    String::new()
+                } else {
+                    "too risky".to_owned()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    interaction_id
 }
 
 fn successful_output_deltas(text: &str) -> Vec<ModelResponseDelta> {
@@ -867,10 +897,11 @@ async fn async_shell_returns_receipt_then_delivers_final_result() {
         .await
         .unwrap();
     let command_queue = actor_command_queue(&system, "async-tool").await.unwrap();
-    execute_tool_call(&system, "async-tool", &command_queue, tool_call)
-        .await
-        .unwrap()
-        .unwrap();
+    let (result, _) = tokio::join!(
+        execute_tool_call(&system, "async-tool", &command_queue, tool_call),
+        resolve_shell_approval(&system, "async-tool", true),
+    );
+    result.unwrap().unwrap();
 
     let messages = stored_messages(&system, "async-tool").await;
     assert_eq!(messages.len(), 2);
@@ -956,6 +987,106 @@ async fn async_shell_returns_receipt_then_delivers_final_result() {
 }
 
 #[tokio::test]
+async fn rejected_shell_approval_persists_the_rejected_result_without_executing() {
+    let system = system_with_agent("reject-shell").await;
+    let Some(arguments) = shell_arguments(&system, false) else {
+        return;
+    };
+    let tool_call = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set("reject-shell".to_owned()),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some("reject-call".to_owned())),
+                tool_name: Set(Some("shell".to_owned())),
+                tool_arguments: Set(Some(arguments)),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap();
+    let mut events = system
+        .agent_event_hub()
+        .subscribe("reject-shell")
+        .await
+        .unwrap();
+    let command_queue = actor_command_queue(&system, "reject-shell").await.unwrap();
+    let (result, interaction_id) = tokio::join!(
+        execute_tool_call(&system, "reject-shell", &command_queue, tool_call.clone()),
+        resolve_shell_approval(&system, "reject-shell", false),
+    );
+    assert_eq!(result.unwrap().unwrap(), AgentActorState::Running);
+
+    let messages = stored_messages(&system, "reject-shell").await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].message_type, "ToolResult");
+    assert_eq!(messages[1].tool_call_id.as_deref(), Some("reject-call"));
+    assert_eq!(
+        messages[1].text.as_deref(),
+        Some("（工具被拒绝：shell/test async shell）\ntoo risky")
+    );
+    // 被拒绝的工具不会被执行，也不会留下任何执行记录
+    let (tool_executions, async_executions) = system
+        .persistence()
+        .transaction(async |transaction| {
+            Ok::<_, sea_orm::DbErr>((
+                entity::tool_execution::Entity::find()
+                    .all(transaction)
+                    .await?,
+                entity::async_tool_execution::Entity::find()
+                    .all(transaction)
+                    .await?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(tool_executions.is_empty());
+    assert!(async_executions.is_empty());
+    assert!(
+        system
+            .list_tool_interactions("reject-shell")
+            .await
+            .is_empty()
+    );
+    assert!(matches!(
+        claim_tool_execution(&system, "reject-shell", tool_call.id)
+            .await
+            .unwrap(),
+        ToolExecutionClaim::Claimed { .. }
+    ));
+
+    let mut new_interaction = false;
+    let mut resolved = false;
+    let mut appended = false;
+    while let Ok(event) = events.try_recv() {
+        match event {
+            AgentEvent::NewInteraction { interaction } => {
+                assert_eq!(interaction.interaction_id, interaction_id);
+                new_interaction = true;
+            }
+            AgentEvent::InteractionResolved { interaction_id: id } => {
+                assert_eq!(id, interaction_id);
+                resolved = true;
+            }
+            AgentEvent::MessageAppended { message } => {
+                assert_eq!(message.id, messages[1].id);
+                appended = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(new_interaction);
+    assert!(resolved);
+    assert!(appended);
+}
+
+#[tokio::test]
 async fn async_shell_can_be_cancelled_by_user() {
     let system = system_with_agent("cancel-async-tool").await;
     let Some(arguments) = shell_arguments(&system, true) else {
@@ -984,10 +1115,11 @@ async fn async_shell_can_be_cancelled_by_user() {
     let command_queue = actor_command_queue(&system, "cancel-async-tool")
         .await
         .unwrap();
-    execute_tool_call(&system, "cancel-async-tool", &command_queue, tool_call)
-        .await
-        .unwrap()
-        .unwrap();
+    let (result, _) = tokio::join!(
+        execute_tool_call(&system, "cancel-async-tool", &command_queue, tool_call),
+        resolve_shell_approval(&system, "cancel-async-tool", true),
+    );
+    result.unwrap().unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let snapshot = system
         .get_agent_snapshot("cancel-async-tool")
@@ -1060,10 +1192,11 @@ async fn async_shell_shutdown_defers_result_to_recovery() {
     let command_queue = actor_command_queue(&system, "shutdown-async-tool")
         .await
         .unwrap();
-    execute_tool_call(&system, "shutdown-async-tool", &command_queue, tool_call)
-        .await
-        .unwrap()
-        .unwrap();
+    let (result, _) = tokio::join!(
+        execute_tool_call(&system, "shutdown-async-tool", &command_queue, tool_call),
+        resolve_shell_approval(&system, "shutdown-async-tool", true),
+    );
+    result.unwrap().unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     tokio::time::timeout(

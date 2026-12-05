@@ -18,6 +18,7 @@ use crate::{
         agent_actor::AgentActorState,
         persistence::entity,
         provider_store::types::{Format, Preset},
+        tool_store::Interaction,
     },
 };
 
@@ -537,6 +538,24 @@ async fn every_system_interface_is_available_over_http() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "unexpected response: {body}");
 
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/resolve-tool-interaction",
+            "resolve-tool-interaction-request",
+            json!({
+                "agent_id": agent_id,
+                "interaction_id": 1,
+                "interaction_result": {
+                    "Approval": { "is_approved": true, "reject_reason": "" },
+                },
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "unexpected response: {body}");
+
     let snapshot = successful_json(
         &app,
         "/agent/get-agent-snapshot",
@@ -710,6 +729,10 @@ async fn every_system_interface_is_available_over_http() {
         ("user-message-cut-in-request", "user_message_cut_in"),
         ("command-request", "command_agent"),
         ("cancel-async-tool-request", "cancel_async_tool"),
+        (
+            "resolve-tool-interaction-request",
+            "resolve_tool_interaction",
+        ),
         ("archive-request", "archive_agent"),
         ("unarchive-request", "unarchive_agent"),
         ("archive-again-request", "archive_agent"),
@@ -725,4 +748,80 @@ async fn every_system_interface_is_available_over_http() {
             "missing request registration for {operation}"
         );
     }
+}
+
+#[tokio::test]
+async fn resolve_tool_interaction_settles_a_pending_interaction_over_http() {
+    use crate::service::tool_store::InteractionResult;
+
+    let system = System::new("sqlite::memory:").await.unwrap();
+    let agent_id = "interaction-agent";
+    system
+        .agent_event_hub()
+        .create_topic(agent_id)
+        .await
+        .unwrap();
+    let app = router(system.clone(), CancellationToken::new());
+    let (interaction_id, response) = system
+        .tool_store()
+        .register_interaction_for_test(
+            &system,
+            agent_id,
+            Interaction::Approval {
+                message: "run shell".to_owned(),
+            },
+        )
+        .await;
+
+    // 变体不匹配的结算不消费交互
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/resolve-tool-interaction",
+            "mismatch-request",
+            json!({
+                "agent_id": agent_id,
+                "interaction_id": interaction_id,
+                "interaction_result": "None",
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unexpected response: {body}"
+    );
+    assert_eq!(system.list_tool_interactions(agent_id).await.len(), 1);
+
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/resolve-tool-interaction",
+            "resolve-request",
+            json!({
+                "agent_id": agent_id,
+                "interaction_id": interaction_id,
+                "interaction_result": {
+                    "Approval": { "is_approved": false, "reject_reason": "too risky" },
+                },
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "unexpected response: {body}"
+    );
+    assert!(matches!(
+        response.await.unwrap(),
+        InteractionResult::Approval {
+            is_approved: false,
+            reject_reason,
+        } if reject_reason == "too risky"
+    ));
+    assert!(system.list_tool_interactions(agent_id).await.is_empty());
 }

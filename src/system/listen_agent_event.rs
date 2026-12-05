@@ -14,6 +14,7 @@ use crate::{
             AgentEvent, InboxMediaVO, InboxVO, MessageMediaVO, MessageVO, SubscribeError,
         },
         persistence::{derived::AsyncToolCallInfo, entity},
+        tool_store::PendingInteraction,
     },
     system::{System, SystemLockRequest},
     types::AbstractMessageType,
@@ -28,6 +29,7 @@ pub struct AgentSnapshot {
     pub inbox: Vec<InboxVO>,
     #[serde(rename = "asyncToolCalls")]
     pub async_tool_calls: Vec<AsyncToolCallInfo>,
+    pub interactions: Vec<PendingInteraction>,
 }
 
 impl System {
@@ -82,10 +84,12 @@ impl System {
             .get_async_tool_executions(&agent_id)
             .await
             .map_err(GetAgentSnapshotError::FailToGetAsyncToolCalls)?;
+        let interactions = self.list_tool_interactions(&agent_id).await;
         Ok(AgentSnapshot {
             message,
             inbox,
             async_tool_calls,
+            interactions,
         })
     }
 
@@ -298,6 +302,7 @@ mod tests {
             agent_actor::AgentActorState,
             persistence::entity,
             provider_store::types::{Format, Preset},
+            tool_store::{Interaction, InteractionResult},
         },
         system::System,
     };
@@ -311,15 +316,13 @@ mod tests {
         format!("sqlite://{path}?mode=rwc")
     }
 
-    #[tokio::test]
-    async fn snapshot_and_history_include_ordered_messages_and_media() {
-        let directory = tempfile::tempdir().unwrap();
-        let system = System::new(&database_url(&directory)).await.unwrap();
+    async fn insert_agent(system: &System, agent_id: &str) {
+        let agent_id = agent_id.to_owned();
         system
             .persistence()
             .transaction(async |transaction| {
                 entity::agent::ActiveModel {
-                    id: Set("agent".to_owned()),
+                    id: Set(agent_id),
                     parent_id: Set(None),
                     name: Set("test agent".to_owned()),
                     provider_id: Set("unused".to_owned()),
@@ -353,6 +356,13 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_history_include_ordered_messages_and_media() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_agent(&system, "agent").await;
         system
             .agent_event_hub()
             .create_topic("agent")
@@ -476,6 +486,56 @@ mod tests {
                 .is_empty()
         );
         assert!(system.listen_agent_event("agent").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn snapshot_lists_pending_tool_interactions() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        insert_agent(&system, "agent").await;
+        system
+            .agent_event_hub()
+            .create_topic("agent")
+            .await
+            .unwrap();
+
+        let (interaction_id, response) = system
+            .tool_store()
+            .register_interaction_for_test(
+                &system,
+                "agent",
+                Interaction::Approval {
+                    message: "run shell".to_owned(),
+                },
+            )
+            .await;
+        let snapshot = system.get_agent_snapshot("agent").await.unwrap();
+        assert_eq!(snapshot.interactions.len(), 1);
+        assert_eq!(snapshot.interactions[0].interaction_id, interaction_id);
+        assert!(matches!(
+            &snapshot.interactions[0].interaction,
+            Interaction::Approval { message } if message == "run shell"
+        ));
+
+        system
+            .resolve_tool_interaction(
+                "agent",
+                interaction_id,
+                InteractionResult::Approval {
+                    is_approved: true,
+                    reject_reason: String::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(response.await.is_ok());
+        assert!(
+            system
+                .get_agent_snapshot("agent")
+                .await
+                .unwrap()
+                .interactions
+                .is_empty()
+        );
     }
 
     #[tokio::test]

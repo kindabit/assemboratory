@@ -8,6 +8,7 @@
         "keepalive",
         "leptos",
         "neighbourhood",
+        "oneshot",
         "reqwest",
         "rustls",
         "serde",

@@ -3,6 +3,7 @@ use thiserror::Error;
 
 use crate::service::{
     agent_event_hub::PublishError, async_tool_supervisor::AcceptAsyncToolCallError,
+    tool_store::InteractionError,
 };
 
 pub(super) fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -23,6 +24,8 @@ pub(super) enum ActorFatalError {
     FailToPublishAgentEvent(#[from] PublishError),
     #[error(transparent)]
     FailToAcceptAsyncTool(#[from] AcceptAsyncToolCallError),
+    #[error(transparent)]
+    FailToInteract(#[from] InteractionError),
     #[error("agent {0} does not exist")]
     AgentNotFound(String),
     #[error("agent {0} is archived")]

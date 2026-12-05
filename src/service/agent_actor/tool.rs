@@ -5,6 +5,7 @@ use sea_orm::{
     ActiveValue::{NotSet, Set},
     ColumnTrait, EntityTrait, QueryFilter,
 };
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -13,7 +14,10 @@ use crate::{
         agent_event_hub::AgentEvent,
         persistence::entity,
         prompt,
-        tool_store::{RawToolResult, ToolExecOutcome, ToolExecResult, ToolStoreExecuteError},
+        tool_store::{
+            RawToolResult, ToolExecOutcome, ToolExecResult, ToolStoreExecuteError,
+            invalid_parameter_result,
+        },
     },
     system::{System, SystemLockRequest},
     types::AbstractMessageType,
@@ -175,6 +179,40 @@ pub(super) async fn execute_tool_call(
         Ok(arguments) => arguments,
         Err(error) => return Ok(Err(error)),
     };
+    // 参数只解析一次，交互、预检和执行共用同一份解析结果。
+    let parameter: Value = match serde_json::from_str(&arguments) {
+        Ok(parameter) => parameter,
+        Err(error) => {
+            // 参数不是合法 JSON 时工具不可能被执行，直接回填错误结果。
+            persist_tool_result(
+                system,
+                agent_id,
+                tool_call_id,
+                invalid_parameter_result(&tool_name, &error),
+            )
+            .await?;
+            return Ok(Ok(AgentActorState::Running));
+        }
+    };
+    // 交互和预检都先于执行记录：它们只存在于内存，进程退出后不会留下任何需要清理的东西。
+    // Actor 不关心工具是否需要交互，也不关心交互结果的内容，只负责把交互结果带给工具的预检。
+    // 等待交互期间不处理命令，交互结算后才会继续。
+    let interaction_result = system
+        .tool_store()
+        .interaction(system.clone(), agent_id, &tool_name, &parameter)
+        .await
+        .map_err(ActorFatalError::FailToInteract)?;
+    if let Some(result) = system.tool_store().preflight(
+        system.clone(),
+        agent_id,
+        &tool_name,
+        &parameter,
+        interaction_result,
+    ) {
+        // 预检已经给出最终结果：工具不会被执行，也不会产生 tool_execution 记录。
+        persist_tool_result(system, agent_id, tool_call_id, result).await?;
+        return Ok(Ok(AgentActorState::Running));
+    }
     // 认领记录先提交，之后才可以产生工具副作用。
     match claim_tool_execution(system, agent_id, tool_call.id).await? {
         ToolExecutionClaim::AlreadyExists => {
@@ -197,7 +235,7 @@ pub(super) async fn execute_tool_call(
                 system.clone(),
                 agent_id,
                 &tool_name,
-                &arguments,
+                parameter,
                 cancellation.clone(),
             );
             match outcome {

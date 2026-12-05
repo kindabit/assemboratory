@@ -6,7 +6,8 @@ use std::path::Path;
 use crate::{
     System,
     service::tool_store::{
-        ToolDefinition, ToolExecOutcome, ToolExecResult, text_error, text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight, text_error,
+        text_result,
     },
 };
 
@@ -37,6 +38,8 @@ pub fn read_text() -> ToolDefinition {
             "additionalProperties": false
         }),
         exec,
+        interact: no_interaction,
+        preflight: no_preflight,
     }
 }
 

@@ -7,7 +7,10 @@ use crate::{
     System,
     service::{
         provider_store::types::Modality,
-        tool_store::{RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, text_error},
+        tool_store::{
+            RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction,
+            no_preflight, text_error,
+        },
     },
     system::message_agent::{MAX_OTHER_MEDIA_SIZE, MAX_VIDEO_MEDIA_SIZE},
     types::AbstractMedia,
@@ -38,6 +41,8 @@ pub fn read_media() -> ToolDefinition {
             "additionalProperties": false
         }),
         exec,
+        interact: no_interaction,
+        preflight: no_preflight,
     }
 }
 
