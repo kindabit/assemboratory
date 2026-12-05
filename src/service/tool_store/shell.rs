@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        Interaction, InteractionResult, RawToolResult, ToolDefinition, ToolExecOutcome,
-        ToolExecResult, rejected_by_approval, text_error,
+        Interaction, InteractionError, InteractionResult, PreflightError, RawToolResult,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, text_error,
     },
 };
 
@@ -146,14 +146,20 @@ fn exec(
     }
 }
 
-/// shell 调用需要真实用户审批；参数非法时工具不会产生任何副作用，不需要审批
-fn interact(system: System, _agent_id: String, parameters: &Value) -> Interaction {
-    match prepare(system, parameters) {
-        Ok((spec, command, is_async)) => Interaction::Approval {
-            message: approval_message(&spec.name, &command, is_async),
-        },
-        Err(_) => Interaction::None,
-    }
+/// shell 调用需要真实用户审批；参数非法时不发起审批，直接报错
+fn interact(
+    system: System,
+    _agent_id: String,
+    parameters: &Value,
+) -> Result<Interaction, InteractionError> {
+    let (spec, command, is_async) =
+        prepare(system, parameters).map_err(|error| InteractionError::InvalidParameter {
+            name: "shell".to_owned(),
+            error,
+        })?;
+    Ok(Interaction::Approval {
+        message: approval_message(&spec.name, &command, is_async),
+    })
 }
 
 fn approval_message(shell: &str, command: &str, is_async: bool) -> String {
@@ -170,16 +176,23 @@ fn preflight(
     _agent_id: String,
     parameters: &Value,
     interaction_result: InteractionResult,
-) -> Option<RawToolResult> {
+) -> Result<Option<RawToolResult>, PreflightError> {
     let InteractionResult::Approval {
         is_approved,
         reject_reason,
     } = interaction_result
     else {
-        // 参数非法时 interact 不发起审批，工具不会产生任何副作用，交给 exec 产出参数错误
-        return None;
+        // 合法参数只会发起审批交互，审批结果以外的交互结果说明交互与工具不匹配
+        return Err(PreflightError::ResultVariantMismatch {
+            name: "shell".to_owned(),
+        });
     };
-    rejected_by_approval("shell", parameters, is_approved, reject_reason)
+    Ok(rejected_by_approval(
+        "shell",
+        parameters,
+        is_approved,
+        reject_reason,
+    ))
 }
 
 fn prepare(system: System, parameters: &Value) -> Result<(ShellSpec, String, bool), String> {
@@ -783,7 +796,7 @@ mod tests {
             "is_async": false
         });
         let Interaction::Approval { message } =
-            interact(system.clone(), "agent".to_owned(), &valid)
+            interact(system.clone(), "agent".to_owned(), &valid).unwrap()
         else {
             panic!("a valid Shell call must request approval");
         };
@@ -798,23 +811,26 @@ mod tests {
             "title": "test title"
         });
         let Interaction::Approval { message } =
-            interact(system.clone(), "agent".to_owned(), &asynchronous)
+            interact(system.clone(), "agent".to_owned(), &asynchronous).unwrap()
         else {
             panic!("a valid asynchronous Shell call must request approval");
         };
         assert!(message.contains("异步"));
 
-        // 参数非法时工具不会产生任何副作用，不需要审批
+        // 参数非法时工具不会产生任何副作用，交互阶段直接报错
         for invalid in [
             json!(null),
             json!({ "command": "echo test", "is_async": false }),
             json!({ "shell": "not-a-shell", "command": "echo test", "is_async": false }),
             json!({ "shell": spec.name.clone(), "command": "echo test", "is_async": true }),
         ] {
-            assert!(matches!(
-                interact(system.clone(), "agent".to_owned(), &invalid),
-                Interaction::None
-            ));
+            assert!(
+                matches!(
+                    interact(system.clone(), "agent".to_owned(), &invalid),
+                    Err(InteractionError::InvalidParameter { name, .. }) if name == "shell"
+                ),
+                "{invalid}"
+            );
         }
     }
 
@@ -836,7 +852,8 @@ mod tests {
                 reject_reason: "太危险".to_owned(),
             },
         )
-        .expect("a rejected approval must not execute the tool");
+        .expect("a rejected approval must not execute the tool")
+        .expect("a rejected approval must produce a tool result");
         assert_eq!(rejected.text, "（工具被拒绝：shell/test title）\n太危险");
         assert!(rejected.media_list.is_empty());
 
@@ -850,16 +867,17 @@ mod tests {
                     reject_reason: String::new(),
                 },
             )
+            .unwrap()
             .is_none()
         );
-        assert!(
+        assert!(matches!(
             preflight(
                 system,
                 "agent".to_owned(),
                 &parameters,
                 InteractionResult::None
-            )
-            .is_none()
-        );
+            ),
+            Err(PreflightError::ResultVariantMismatch { name }) if name == "shell"
+        ));
     }
 }

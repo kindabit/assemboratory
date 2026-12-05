@@ -15,8 +15,8 @@ use crate::{
         persistence::entity,
         prompt,
         tool_store::{
-            RawToolResult, ToolExecOutcome, ToolExecResult, ToolStoreExecuteError,
-            invalid_parameter_result,
+            InteractionError, PreflightError, RawToolResult, ToolExecOutcome, ToolExecResult,
+            ToolStoreExecuteError, invalid_parameter_result,
         },
     },
     system::{System, SystemLockRequest},
@@ -144,6 +144,56 @@ fn text_tool_result(text: String) -> RawToolResult {
     }
 }
 
+/// 面向模型的错误正文：工具不存在
+const NO_SUCH_TOOL_TEXT: &str = "该工具不存在";
+
+/// 交互阶段的错误对应的面向模型的错误正文；交互被撤回时 Actor 必须走异常失败流程，没有正文
+fn interaction_error_text(error: &InteractionError) -> Option<String> {
+    match error {
+        InteractionError::Aborted { .. } => None,
+        InteractionError::NoSuchTool { .. } => Some(NO_SUCH_TOOL_TEXT.to_owned()),
+        InteractionError::InvalidParameter { error, .. } => Some(error.clone()),
+    }
+}
+
+/// 预检阶段的错误对应的面向模型的错误正文
+fn preflight_error_text(error: &PreflightError) -> String {
+    match error {
+        PreflightError::NoSuchTool { .. } => NO_SUCH_TOOL_TEXT.to_owned(),
+        PreflightError::InvalidParameter { error, .. } | PreflightError::Tool { error, .. } => {
+            error.clone()
+        }
+        PreflightError::ResultVariantMismatch { .. } => "工具不接受该交互结果（这不是你的问题，这是你所在的运行环境的内部错误）".to_owned(),
+    }
+}
+
+/// 工具准备阶段的错误对应的面向模型的错误正文
+fn tool_execute_error_text(error: &ToolStoreExecuteError) -> String {
+    match error {
+        ToolStoreExecuteError::NoSuchTool { .. } => NO_SUCH_TOOL_TEXT.to_owned(),
+        ToolStoreExecuteError::MissingAsyncToolTitle { .. } => {
+            "异步工具调用缺少 title 参数".to_owned()
+        }
+    }
+}
+
+/// 工具在执行前就已确定的错误：回填一条面向模型的错误 ToolResult
+async fn persist_tool_error(
+    system: &System,
+    agent_id: &str,
+    tool_call_id: String,
+    tool_name: &str,
+    error: &str,
+) -> Result<(), ActorFatalError> {
+    persist_tool_result(
+        system,
+        agent_id,
+        tool_call_id,
+        text_tool_result(prompt::fill_tool_error(tool_name, None, error)),
+    )
+    .await
+}
+
 pub(super) async fn execute_tool_call(
     system: &System,
     agent_id: &str,
@@ -196,19 +246,39 @@ pub(super) async fn execute_tool_call(
     };
     // 交互和预检都先于执行记录：它们只存在于内存，进程退出后不会留下任何需要清理的东西。
     // Actor 不关心工具是否需要交互，也不关心交互结果的内容，只负责把交互结果带给工具的预检。
+    // 工具不存在、参数非法等错误在交互和预检阶段就已确定：直接回填面向模型的错误结果，
+    // 工具不会被执行，也不会产生 tool_execution 记录。
     // 等待交互期间不处理命令，交互结算后才会继续。
-    let interaction_result = system
+    let interaction_result = match system
         .tool_store()
         .interaction(system.clone(), agent_id, &tool_name, &parameter)
         .await
-        .map_err(ActorFatalError::FailToInteract)?;
-    if let Some(result) = system.tool_store().preflight(
+    {
+        Ok(interaction_result) => interaction_result,
+        Err(error) => {
+            let Some(text) = interaction_error_text(&error) else {
+                // 等待交互期间交互被撤回，只发生在服务器进入关闭流程时
+                return Err(ActorFatalError::FailToInteract(error));
+            };
+            persist_tool_error(system, agent_id, tool_call_id, &tool_name, &text).await?;
+            return Ok(Ok(AgentActorState::Running));
+        }
+    };
+    let preflight_result = match system.tool_store().preflight(
         system.clone(),
         agent_id,
         &tool_name,
         &parameter,
         interaction_result,
     ) {
+        Ok(preflight_result) => preflight_result,
+        Err(error) => {
+            let text = preflight_error_text(&error);
+            persist_tool_error(system, agent_id, tool_call_id, &tool_name, &text).await?;
+            return Ok(Ok(AgentActorState::Running));
+        }
+    };
+    if let Some(result) = preflight_result {
         // 预检已经给出最终结果：工具不会被执行，也不会产生 tool_execution 记录。
         persist_tool_result(system, agent_id, tool_call_id, result).await?;
         return Ok(Ok(AgentActorState::Running));
@@ -353,7 +423,7 @@ where
         Err(error) => text_tool_result(prompt::fill_tool_error(
             &tool_name,
             tool_title.as_deref(),
-            &error.to_string(),
+            &tool_execute_error_text(&error),
         )),
     };
     persist_tool_result(system, agent_id, tool_call_id, result).await?;
@@ -461,4 +531,68 @@ async fn persist_tool_result_inner(
         .publish(agent_id, AgentEvent::MessageAppended { message })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 这些正文会进入模型的上下文，必须是中文
+    #[test]
+    fn model_facing_tool_errors_are_written_in_chinese() {
+        assert_eq!(
+            interaction_error_text(&InteractionError::NoSuchTool {
+                name: "missing_tool".to_owned()
+            })
+            .as_deref(),
+            Some("该工具不存在")
+        );
+        assert_eq!(
+            interaction_error_text(&InteractionError::InvalidParameter {
+                name: "read_text".to_owned(),
+                error: "参数 path 非法".to_owned(),
+            })
+            .as_deref(),
+            Some("参数 path 非法")
+        );
+        assert!(
+            interaction_error_text(&InteractionError::Aborted {
+                agent_id: "agent".to_owned()
+            })
+            .is_none()
+        );
+
+        assert_eq!(
+            preflight_error_text(&PreflightError::NoSuchTool {
+                name: "missing_tool".to_owned()
+            }),
+            "该工具不存在"
+        );
+        assert_eq!(
+            preflight_error_text(&PreflightError::ResultVariantMismatch {
+                name: "question".to_owned()
+            }),
+            "工具不接受该交互结果"
+        );
+        assert_eq!(
+            preflight_error_text(&PreflightError::Tool {
+                name: "question".to_owned(),
+                error: "第 1 个问题的选中项下标 5 超出候选范围".to_owned(),
+            }),
+            "第 1 个问题的选中项下标 5 超出候选范围"
+        );
+
+        assert_eq!(
+            tool_execute_error_text(&ToolStoreExecuteError::NoSuchTool {
+                name: "missing_tool".to_owned()
+            }),
+            "该工具不存在"
+        );
+        assert_eq!(
+            tool_execute_error_text(&ToolStoreExecuteError::MissingAsyncToolTitle {
+                name: "shell".to_owned()
+            }),
+            "异步工具调用缺少 title 参数"
+        );
+    }
 }

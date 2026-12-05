@@ -144,9 +144,18 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .interaction-heading strong { color: #8a5a3c; font-size: 12px; }
 .interaction-heading span { color: #a0795e; font-size: 11px; }
 .interaction-message { max-height: 160px; margin: 0; padding: 6px 8px; overflow: auto; border: 1px solid #eadfce; border-radius: 4px; color: #4a4e45; background: #fffffc; font: 11px/1.6 ui-monospace, "Cascadia Code", "PingFang SC", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.interaction-reason { width: 100%; padding: 5px 8px; border: 1px solid #ddcfc3; border-radius: 4px; outline: 0; resize: vertical; color: #343831; background: #fffffc; font-family: inherit; font-size: 12px; line-height: 1.5; }
-.interaction-reason:focus { border-color: #c9a18f; }
-.interaction-reason:disabled { color: #a0a298; background: #f6f3ec; }
+.interaction-reason, .interaction-answer { width: 100%; padding: 5px 8px; border: 1px solid #ddcfc3; border-radius: 4px; outline: 0; resize: vertical; color: #343831; background: #fffffc; font-family: inherit; font-size: 12px; line-height: 1.5; }
+.interaction-reason:focus, .interaction-answer:focus { border-color: #c9a18f; }
+.interaction-reason:disabled, .interaction-answer:disabled { color: #a0a298; background: #f6f3ec; }
+.interaction-question { display: grid; gap: 6px; }
+.interaction-question + .interaction-question { padding-top: 6px; border-top: 1px dashed #f0e2d3; }
+.interaction-question-brief { display: flex; align-items: baseline; gap: 8px; }
+.interaction-question-brief strong { color: #4a4e45; font-size: 12px; }
+.interaction-question-brief span { flex: 0 0 auto; color: #a0795e; font-size: 11px; }
+.interaction-detail { margin: 0; color: #6b6f66; font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.interaction-option { display: flex; align-items: flex-start; gap: 6px; color: #343831; font-size: 12px; line-height: 1.5; cursor: pointer; }
+.interaction-option input { flex: 0 0 auto; margin: 3px 0 0; }
+.interaction-option-detail { display: block; color: #8a8d84; font-size: 11px; }
 .interaction-actions { display: flex; gap: 8px; }
 .interaction-actions button { padding: 3px 14px; border: 1px solid #ddcfc3; border-radius: 4px; background: transparent; font-size: 11px; }
 .interaction-actions button.approve { border-color: #b9cfae; color: #4f6b3c; }

@@ -12,7 +12,9 @@ use crate::{
         persistence::entity,
         provider,
         provider_store::types::{Format, Preset},
-        tool_store::{InteractionResult, RawToolResult, ToolExecResult, ToolStoreExecuteError},
+        tool_store::{
+            InteractionResult, QuestionAnswer, RawToolResult, ToolExecResult, ToolStoreExecuteError,
+        },
     },
     system::System,
     types::{
@@ -247,6 +249,73 @@ fn successful_stream_request(text: &str) -> provider::StreamRequest {
     provider::stream_request_for_test(receiver)
 }
 
+/// 等待 question 的提问交互登记完成并以给定回答结算，返回 interaction_id
+async fn resolve_question(system: &System, agent_id: &str, answers: Vec<QuestionAnswer>) -> i64 {
+    let interaction_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(pending) = system.list_tool_interactions(agent_id).await.first() {
+                break pending.interaction_id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the question interaction was never registered");
+    system
+        .resolve_tool_interaction(
+            agent_id,
+            interaction_id,
+            InteractionResult::Question { answers },
+        )
+        .await
+        .unwrap();
+    interaction_id
+}
+
+async fn insert_tool_call(
+    system: &System,
+    agent_id: &str,
+    tool_call_id: &str,
+    tool_name: &str,
+    arguments: &str,
+) -> entity::agent_message::Model {
+    let agent_id = agent_id.to_owned();
+    let tool_call_id = tool_call_id.to_owned();
+    let tool_name = tool_name.to_owned();
+    let arguments = arguments.to_owned();
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::agent_message::ActiveModel {
+                id: NotSet,
+                agent_id: Set(agent_id),
+                message_type: Set(AbstractMessageType::ToolCall.to_string()),
+                text: Set(None),
+                tool_call_id: Set(Some(tool_call_id)),
+                tool_name: Set(Some(tool_name)),
+                tool_arguments: Set(Some(arguments)),
+                async_tool_execution_id: Set(None),
+                created_at: Set(0),
+            }
+            .insert(transaction)
+            .await
+        })
+        .await
+        .unwrap()
+}
+
+async fn stored_tool_executions(system: &System) -> Vec<entity::tool_execution::Model> {
+    system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::tool_execution::Entity::find()
+                .all(transaction)
+                .await
+        })
+        .await
+        .unwrap()
+}
+
 async fn set_retry_policy(
     system: &System,
     agent_id: &str,
@@ -456,6 +525,98 @@ async fn invalid_json_tool_arguments_become_a_matching_tool_result() {
     };
     assert_eq!(message.id, result.id);
     assert_eq!(message.tool_call_id.as_deref(), Some("call-invalid-json"));
+}
+
+#[tokio::test]
+async fn unknown_tools_and_invalid_parameters_become_tool_errors_without_executing() {
+    let system = system_with_agent("early-error").await;
+    let command_queue = actor_command_queue(&system, "early-error").await.unwrap();
+    for (tool_call_id, tool_name, arguments, expected) in [
+        (
+            "call-unknown",
+            "missing_tool",
+            "{}",
+            "（工具执行失败：missing_tool）\n该工具不存在",
+        ),
+        (
+            "call-invalid",
+            "question",
+            r#"{"questions":[]}"#,
+            "（工具执行失败：question）\n参数 questions 非法，questions 至少包含一个问题",
+        ),
+    ] {
+        let tool_call =
+            insert_tool_call(&system, "early-error", tool_call_id, tool_name, arguments).await;
+        let state = execute_tool_call(&system, "early-error", &command_queue, tool_call)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state, AgentActorState::Running);
+
+        let messages = stored_messages(&system, "early-error").await;
+        let result = messages.last().unwrap();
+        assert_eq!(
+            result.message_type,
+            AbstractMessageType::ToolResult.to_string()
+        );
+        assert_eq!(result.tool_call_id.as_deref(), Some(tool_call_id));
+        assert_eq!(result.text.as_deref(), Some(expected));
+    }
+    // 错误在交互阶段就已确定：工具不会被执行，也不会留下任何执行记录
+    assert!(stored_tool_executions(&system).await.is_empty());
+    assert!(
+        system
+            .list_tool_interactions("early-error")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn invalid_question_answers_become_a_tool_error_without_executing() {
+    let system = system_with_agent("invalid-answer").await;
+    let command_queue = actor_command_queue(&system, "invalid-answer")
+        .await
+        .unwrap();
+    let arguments = serde_json::json!({
+        "questions": [{
+            "brief": "使用哪个语言？",
+            "options": [{ "brief": "Rust" }, { "brief": "Go" }],
+            "multiple": false
+        }]
+    })
+    .to_string();
+    let tool_call =
+        insert_tool_call(&system, "invalid-answer", "call-1", "question", &arguments).await;
+    let (result, _) = tokio::join!(
+        execute_tool_call(&system, "invalid-answer", &command_queue, tool_call),
+        resolve_question(
+            &system,
+            "invalid-answer",
+            vec![QuestionAnswer {
+                selected_options: vec![5],
+                free_answer: String::new(),
+            }],
+        ),
+    );
+    assert_eq!(result.unwrap().unwrap(), AgentActorState::Running);
+
+    let messages = stored_messages(&system, "invalid-answer").await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].message_type, "ToolResult");
+    assert_eq!(messages[1].tool_call_id.as_deref(), Some("call-1"));
+    assert_eq!(
+        messages[1].text.as_deref(),
+        Some("（工具执行失败：question）\n第 1 个问题的选中项下标 5 超出候选范围")
+    );
+    // 错误在预检阶段就已确定：工具不会被执行，也不会留下任何执行记录
+    assert!(stored_tool_executions(&system).await.is_empty());
+    assert!(
+        system
+            .list_tool_interactions("invalid-answer")
+            .await
+            .is_empty()
+    );
 }
 
 #[tokio::test]

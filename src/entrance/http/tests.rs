@@ -825,3 +825,97 @@ async fn resolve_tool_interaction_settles_a_pending_interaction_over_http() {
     ));
     assert!(system.list_tool_interactions(agent_id).await.is_empty());
 }
+
+#[tokio::test]
+async fn resolve_tool_interaction_settles_a_question_over_http() {
+    use crate::service::tool_store::{InteractionResult, Question, QuestionOption};
+
+    let system = System::new("sqlite::memory:").await.unwrap();
+    let agent_id = "question-agent";
+    system
+        .agent_event_hub()
+        .create_topic(agent_id)
+        .await
+        .unwrap();
+    let app = router(system.clone(), CancellationToken::new());
+    let (interaction_id, response) = system
+        .tool_store()
+        .register_interaction_for_test(
+            &system,
+            agent_id,
+            Interaction::Question {
+                questions: vec![Question {
+                    brief: "使用哪个语言？".to_owned(),
+                    detail: None,
+                    options: vec![
+                        QuestionOption {
+                            brief: "Rust".to_owned(),
+                            detail: None,
+                        },
+                        QuestionOption {
+                            brief: "Go".to_owned(),
+                            detail: None,
+                        },
+                    ],
+                    multiple: Some(false),
+                }],
+            },
+        )
+        .await;
+
+    // 变体不匹配的结算不消费交互
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/resolve-tool-interaction",
+            "mismatched-question-request",
+            json!({
+                "agent_id": agent_id,
+                "interaction_id": interaction_id,
+                "interaction_result": {
+                    "Approval": { "is_approved": true, "reject_reason": "" },
+                },
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unexpected response: {body}"
+    );
+    assert_eq!(system.list_tool_interactions(agent_id).await.len(), 1);
+
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/resolve-tool-interaction",
+            "resolve-question-request",
+            json!({
+                "agent_id": agent_id,
+                "interaction_id": interaction_id,
+                "interaction_result": {
+                    "Question": {
+                        "answers": [{ "selected_options": [1], "free_answer": "用 Go" }],
+                    },
+                },
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "unexpected response: {body}"
+    );
+    assert!(matches!(
+        response.await.unwrap(),
+        InteractionResult::Question { answers }
+            if answers.len() == 1
+                && answers[0].selected_options == [1]
+                && answers[0].free_answer == "用 Go"
+    ));
+    assert!(system.list_tool_interactions(agent_id).await.is_empty());
+}

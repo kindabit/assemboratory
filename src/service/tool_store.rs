@@ -7,6 +7,7 @@ mod child_agent;
 mod command_child_agent;
 mod list_agent_presets;
 mod list_closed_neighbourhood;
+mod question;
 mod read_media;
 mod read_text;
 mod shell;
@@ -86,16 +87,23 @@ fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
 type Exec = fn(System, String, Value, CancellationToken) -> ToolExecOutcome;
 
 /// 准备一次工具交互，返回 [`Interaction::None`] 表示该工具在当前参数下不需要交互
+/// 工具不存在或参数非法时返回 [`InteractionError`]，此时不会发起任何交互
 /// fn(system, agent_id, parameter)
-type Interact = fn(System, String, &Value) -> Interaction;
+type Interact = fn(System, String, &Value) -> Result<Interaction, InteractionError>;
 
-/// 工具执行前的预检，返回 [`Some`] 表示工具不需要再执行，Agent Actor 直接把结果作为 ToolResult
+/// 工具执行前的预检，返回 [`Ok(Some)`] 表示工具不需要再执行，Agent Actor 直接把结果作为 ToolResult
+/// 工具不存在、参数非法、交互结果的变体与交互不匹配或工具自己拒绝交互结果时返回 [`PreflightError`]
 /// fn(system, agent_id, parameter, interaction result)
-type Preflight = fn(System, String, &Value, InteractionResult) -> Option<RawToolResult>;
+type Preflight =
+    fn(System, String, &Value, InteractionResult) -> Result<Option<RawToolResult>, PreflightError>;
 
 /// 不需要交互的工具使用它
-fn no_interaction(_system: System, _agent_id: String, _parameter: &Value) -> Interaction {
-    Interaction::None
+fn no_interaction(
+    _system: System,
+    _agent_id: String,
+    _parameter: &Value,
+) -> Result<Interaction, InteractionError> {
+    Ok(Interaction::None)
 }
 
 /// 不需要预检的工具使用它
@@ -104,8 +112,39 @@ fn no_preflight(
     _agent_id: String,
     _parameter: &Value,
     _interaction_result: InteractionResult,
-) -> Option<RawToolResult> {
-    None
+) -> Result<Option<RawToolResult>, PreflightError> {
+    Ok(None)
+}
+
+/// 一个需要用户回答的问题
+#[derive(Clone, Serialize)]
+pub struct Question {
+    /// 问题简述，单行
+    pub brief: String,
+    /// 问题详情
+    pub detail: Option<String>,
+    /// 候选选项，可以为空
+    pub options: Vec<QuestionOption>,
+    /// 是否允许选中多个候选项；没有候选项时可以省略
+    pub multiple: Option<bool>,
+}
+
+/// 问题的一个候选选项
+#[derive(Clone, Serialize)]
+pub struct QuestionOption {
+    /// 候选简述，单行
+    pub brief: String,
+    /// 候选详情
+    pub detail: Option<String>,
+}
+
+/// 用户对一个问题的回答，与 [`Question`] 按下标一一对应
+#[derive(Debug, Deserialize)]
+pub struct QuestionAnswer {
+    /// 被选中的候选项在对应问题 options 中的下标
+    pub selected_options: Vec<usize>,
+    /// 用户的自由回答内容
+    pub free_answer: String,
 }
 
 /// 一个交互，一个需要客户端参与的过程
@@ -117,18 +156,29 @@ pub enum Interaction {
         message: String,
     },
 
+    /// 提问交互
+    Question {
+        /// 呈现给用户的问题清单，由工具决定如何生成
+        questions: Vec<Question>,
+    },
+
     /// 表示不需要交互
     None,
 }
 
 impl Interaction {
     /// 交互结果必须与交互本身的变体一一对应，否则结算会绕过工具自己声明的交互
+    ///
+    /// 结果的内容是否与交互声明的内容一致由工具自己在预检中判断
     fn accepts(&self, interaction_result: &InteractionResult) -> bool {
         matches!(
             (self, interaction_result),
             (
                 Interaction::Approval { .. },
                 InteractionResult::Approval { .. }
+            ) | (
+                Interaction::Question { .. },
+                InteractionResult::Question { .. }
             ) | (Interaction::None, InteractionResult::None)
         )
     }
@@ -142,6 +192,9 @@ pub enum InteractionResult {
         is_approved: bool,
         reject_reason: String,
     },
+
+    /// 提问交互结果，与 [`Interaction::Question`] 中的问题按下标一一对应
+    Question { answers: Vec<QuestionAnswer> },
 
     /// 表示不需要交互
     None,
@@ -224,8 +277,10 @@ impl ToolStore {
 
     /// 预检指定名称的工具调用，由 Agent Actor 在交互完成之后、创建 tool_execution 记录之前调用
     ///
-    /// 返回 [`Some`] 表示工具不需要再执行，由 Agent Actor 直接把结果作为 ToolResult；
-    /// 返回 [`None`] 才继续调用 [`Self::execute`]。预检不产生任何工具副作用。
+    /// 返回 [`Ok(Some)`] 表示工具不需要再执行，由 Agent Actor 直接把结果作为 ToolResult；
+    /// 返回 [`Ok(None)`] 才继续调用 [`Self::execute`]；返回 [`Err`] 表示工具不存在、参数非法、
+    /// 交互结果的变体与交互不匹配或工具自己拒绝交互结果，由 Agent Actor 回填面向模型的错误结果。
+    /// 预检不产生任何工具副作用。
     /// `parameter` 只读，不会被克隆；`interaction_result` 是 [`Self::interaction`] 获得的交互结果，由工具自己决定如何使用。
     pub fn preflight(
         &self,
@@ -234,18 +289,21 @@ impl ToolStore {
         name: &str,
         parameter: &Value,
         interaction_result: InteractionResult,
-    ) -> Option<RawToolResult> {
-        // 不存在的工具交给 execute 变成面向模型的错误结果。
+    ) -> Result<Option<RawToolResult>, PreflightError> {
         let definition = self
             .definitions
             .iter()
-            .find(|definition| definition.name == name)?;
+            .find(|definition| definition.name == name)
+            .ok_or_else(|| PreflightError::NoSuchTool {
+                name: name.to_owned(),
+            })?;
         (definition.preflight)(system, agent_id.to_owned(), parameter, interaction_result)
     }
 
     /// 指定 Agent 执行指定工具的交互行为，该函数返回就代表交互完成
     ///
     /// 调用 [`ToolDefinition::interact`] 创建 Interaction 、发布 AgentEvent::NewInteraction 事件并等待 Interaction 被结算
+    /// 工具不存在、参数非法或工具自己无法准备交互时不会发起任何交互，直接返回错误。
     /// `parameter` 只读，不会被克隆。
     pub async fn interaction(
         &self,
@@ -254,15 +312,14 @@ impl ToolStore {
         name: &str,
         parameter: &Value,
     ) -> Result<InteractionResult, InteractionError> {
-        // 不存在的工具不需要交互，execute 会把它变成面向模型的错误结果。
-        let Some(definition) = self
+        let definition = self
             .definitions
             .iter()
             .find(|definition| definition.name == name)
-        else {
-            return Ok(InteractionResult::None);
-        };
-        let interaction = (definition.interact)(system.clone(), agent_id.to_owned(), parameter);
+            .ok_or_else(|| InteractionError::NoSuchTool {
+                name: name.to_owned(),
+            })?;
+        let interaction = (definition.interact)(system.clone(), agent_id.to_owned(), parameter)?;
         if matches!(interaction, Interaction::None) {
             return Ok(InteractionResult::None);
         }
@@ -493,6 +550,7 @@ pub fn create_tool_store() -> ToolStore {
             read_media::read_media(),
             read_text::read_text(),
             shell::shell(&shells),
+            question::question(),
         ],
         shells,
         interactions: Mutex::new(HashMap::new()),
@@ -510,9 +568,26 @@ pub enum ToolStoreExecuteError {
 
 #[derive(Error, Debug)]
 pub enum InteractionError {
+    #[error("no such tool: {name}")]
+    NoSuchTool { name: String },
+    #[error("invalid parameters of tool {name}: {error}")]
+    InvalidParameter { name: String, error: String },
     /// 等待交互期间交互被撤回，只会在服务器进入关闭流程时出现
     #[error("tool interaction of agent {agent_id} was aborted")]
     Aborted { agent_id: String },
+}
+
+#[derive(Error, Debug)]
+pub enum PreflightError {
+    #[error("no such tool: {name}")]
+    NoSuchTool { name: String },
+    #[error("invalid parameters of tool {name}: {error}")]
+    InvalidParameter { name: String, error: String },
+    #[error("tool {name} does not accept this interaction result")]
+    ResultVariantMismatch { name: String },
+    /// 工具自己定义的预检错误，例如交互结果的数据结构与交互声明的内容不一致
+    #[error("tool {name} rejected the interaction result: {error}")]
+    Tool { name: String, error: String },
 }
 
 #[derive(Error, Debug)]
@@ -607,10 +682,25 @@ mod tests {
         ToolExecOutcome::Sync(Box::pin(async { text_result("executed") }))
     }
 
-    fn approval_interact(_system: System, _agent_id: String, parameter: &Value) -> Interaction {
-        Interaction::Approval {
+    fn approval_interact(
+        _system: System,
+        _agent_id: String,
+        parameter: &Value,
+    ) -> Result<Interaction, InteractionError> {
+        Ok(Interaction::Approval {
             message: format!("approve {parameter}"),
-        }
+        })
+    }
+
+    fn invalid_parameter_interact(
+        _system: System,
+        _agent_id: String,
+        _parameter: &Value,
+    ) -> Result<Interaction, InteractionError> {
+        Err(InteractionError::InvalidParameter {
+            name: "panic_tool".to_owned(),
+            error: "参数 path 非法".to_owned(),
+        })
     }
 
     fn approval(message: &str) -> Interaction {
@@ -624,15 +714,22 @@ mod tests {
         _agent_id: String,
         parameter: &Value,
         interaction_result: InteractionResult,
-    ) -> Option<RawToolResult> {
+    ) -> Result<Option<RawToolResult>, PreflightError> {
         let InteractionResult::Approval {
             is_approved,
             reject_reason,
         } = interaction_result
         else {
-            return None;
+            return Err(PreflightError::ResultVariantMismatch {
+                name: "panic_tool".to_owned(),
+            });
         };
-        rejected_by_approval("panic_tool", parameter, is_approved, reject_reason)
+        Ok(rejected_by_approval(
+            "panic_tool",
+            parameter,
+            is_approved,
+            reject_reason,
+        ))
     }
 
     fn approved(reject_reason: &str) -> InteractionResult {
@@ -646,6 +743,33 @@ mod tests {
         InteractionResult::Approval {
             is_approved: false,
             reject_reason: reject_reason.to_owned(),
+        }
+    }
+
+    fn language_question() -> Interaction {
+        Interaction::Question {
+            questions: vec![Question {
+                brief: "使用哪个语言？".to_owned(),
+                detail: None,
+                options: vec![
+                    QuestionOption {
+                        brief: "Rust".to_owned(),
+                        detail: None,
+                    },
+                    QuestionOption {
+                        brief: "Go".to_owned(),
+                        detail: None,
+                    },
+                ],
+                multiple: Some(false),
+            }],
+        }
+    }
+
+    fn answered(selected_options: &[usize], free_answer: &str) -> QuestionAnswer {
+        QuestionAnswer {
+            selected_options: selected_options.to_vec(),
+            free_answer: free_answer.to_owned(),
         }
     }
 
@@ -751,6 +875,7 @@ mod tests {
             "read_media",
             "read_text",
             "shell",
+            "question",
         ] {
             assert!(
                 store
@@ -766,13 +891,40 @@ mod tests {
     async fn tools_without_interaction_do_not_register_anything() {
         let system = system_with_topic("agent").await;
         let store = store_with_exec(executed);
-        for (name, parameter) in [("panic_tool", json!({})), ("missing_tool", json!({}))] {
-            let result = store
-                .interaction(system.clone(), "agent", name, &parameter)
-                .await
-                .unwrap();
-            assert!(matches!(result, InteractionResult::None));
-        }
+        let result = store
+            .interaction(system.clone(), "agent", "panic_tool", &json!({}))
+            .await
+            .unwrap();
+        assert!(matches!(result, InteractionResult::None));
+        assert!(store.interactions("agent").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn interaction_reports_unknown_tools_and_invalid_parameters_without_registering() {
+        let system = system_with_topic("agent").await;
+        let store = store_with_exec_and_interact(executed, invalid_parameter_interact);
+        let Err(error) = store
+            .interaction(system.clone(), "agent", "missing_tool", &json!({}))
+            .await
+        else {
+            panic!("an unknown tool must not have an interaction");
+        };
+        assert!(matches!(
+            error,
+            InteractionError::NoSuchTool { name } if name == "missing_tool"
+        ));
+
+        let Err(error) = store
+            .interaction(system.clone(), "agent", "panic_tool", &json!({}))
+            .await
+        else {
+            panic!("invalid parameters must not have an interaction");
+        };
+        assert!(matches!(
+            error,
+            InteractionError::InvalidParameter { name, error }
+                if name == "panic_tool" && error == "参数 path 非法"
+        ));
         assert!(store.interactions("agent").await.is_empty());
     }
 
@@ -877,6 +1029,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_accepts_question_results_only_for_question_interactions() {
+        let system = system_with_topic("agent").await;
+        let store = store_with_exec(executed);
+        let (interaction_id, response) = store
+            .register_interaction(&system, "agent", language_question())
+            .await;
+
+        // 回答内容是否与问题一致由 question 工具的预检判断，这里只关心变体
+        for invalid in [
+            InteractionResult::Approval {
+                is_approved: true,
+                reject_reason: String::new(),
+            },
+            InteractionResult::None,
+        ] {
+            let error = store
+                .resolve_interaction(system.clone(), "agent", interaction_id, invalid)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ResolveInteractionError::ResultVariantMismatch { .. }
+            ));
+        }
+        assert_eq!(store.interactions("agent").await.len(), 1);
+
+        store
+            .resolve_interaction(
+                system,
+                "agent",
+                interaction_id,
+                InteractionResult::Question {
+                    answers: vec![answered(&[1], "用 Go")],
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            response.await.unwrap(),
+            InteractionResult::Question { answers }
+                if answers.len() == 1 && answers[0].selected_options == [1]
+        ));
+        assert!(store.interactions("agent").await.is_empty());
+    }
+
+    #[tokio::test]
     async fn resolve_rejects_interactions_of_other_agents() {
         let system = system_with_topic("agent").await;
         let store = store_with_exec(executed);
@@ -965,19 +1163,33 @@ mod tests {
     async fn preflight_falls_through_for_tools_without_preflight() {
         let system = system_with_topic("agent").await;
         let store = store_with_exec(executed);
-        for (name, parameter) in [("panic_tool", json!({})), ("missing_tool", json!({}))] {
-            assert!(
-                store
-                    .preflight(
-                        system.clone(),
-                        "agent",
-                        name,
-                        &parameter,
-                        InteractionResult::None,
-                    )
-                    .is_none()
-            );
-        }
+        assert!(
+            store
+                .preflight(
+                    system.clone(),
+                    "agent",
+                    "panic_tool",
+                    &json!({}),
+                    InteractionResult::None,
+                )
+                .unwrap()
+                .is_none()
+        );
+
+        // 不存在的工具在预检阶段就被发现，不会交给 execute
+        let Err(error) = store.preflight(
+            system,
+            "agent",
+            "missing_tool",
+            &json!({}),
+            InteractionResult::None,
+        ) else {
+            panic!("an unknown tool must not pass preflight");
+        };
+        assert!(matches!(
+            error,
+            PreflightError::NoSuchTool { name } if name == "missing_tool"
+        ));
     }
 
     #[tokio::test]
@@ -993,7 +1205,8 @@ mod tests {
                 &json!({ "title": "build" }),
                 rejected("太危险"),
             )
-            .expect("a rejected approval must not execute the tool");
+            .expect("a rejected approval must not execute the tool")
+            .expect("a rejected approval must produce a tool result");
         assert_eq!(result.text, "（工具被拒绝：panic_tool/build）\n太危险");
         assert!(result.media_list.is_empty());
 
@@ -1005,7 +1218,8 @@ mod tests {
                 &json!({ "title": "  " }),
                 rejected(""),
             )
-            .expect("a rejected approval must not execute the tool");
+            .expect("a rejected approval must not execute the tool")
+            .expect("a rejected approval must produce a tool result");
         assert_eq!(result.text, "（工具被拒绝：panic_tool）");
 
         assert!(
@@ -1017,18 +1231,23 @@ mod tests {
                     &json!({}),
                     approved("fine"),
                 )
+                .unwrap()
                 .is_none()
         );
-        assert!(
-            store
-                .preflight(
-                    system,
-                    "agent",
-                    "panic_tool",
-                    &json!({}),
-                    InteractionResult::None,
-                )
-                .is_none()
-        );
+
+        // 审批工具只接受审批结果，其它变体由预检报告
+        let Err(error) = store.preflight(
+            system,
+            "agent",
+            "panic_tool",
+            &json!({}),
+            InteractionResult::None,
+        ) else {
+            panic!("a mismatched interaction result must not pass preflight");
+        };
+        assert!(matches!(
+            error,
+            PreflightError::ResultVariantMismatch { name } if name == "panic_tool"
+        ));
     }
 }

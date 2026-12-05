@@ -223,7 +223,22 @@ pub struct AsyncToolCallInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Interaction {
     Approval { message: String },
+    Question { questions: Vec<Question> },
     None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    pub brief: String,
+    pub detail: Option<String>,
+    pub options: Vec<QuestionOption>,
+    pub multiple: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub brief: String,
+    pub detail: Option<String>,
 }
 
 /// 与后端 serde 的默认 externally-tagged 表示保持一致。
@@ -233,7 +248,17 @@ pub enum InteractionResult {
         is_approved: bool,
         reject_reason: String,
     },
+    Question {
+        answers: Vec<QuestionAnswer>,
+    },
     None,
+}
+
+/// 与 `questions` 按下标一一对应。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub selected_options: Vec<usize>,
+    pub free_answer: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,6 +475,78 @@ mod tests {
         assert_eq!(
             serde_json::to_value(InteractionResult::None).unwrap(),
             json!("None")
+        );
+    }
+
+    #[test]
+    fn question_interactions_match_backend_externally_tagged_json() {
+        let event: AgentEvent = serde_json::from_value(json!({
+            "NewInteraction": {
+                "interaction": {
+                    "interaction_id": 8,
+                    "interaction": {
+                        "Question": {
+                            "questions": [
+                                {
+                                    "brief": "使用哪个语言？",
+                                    "detail": "后端服务",
+                                    "options": [
+                                        { "brief": "Rust（推荐）", "detail": "现有技术栈" },
+                                        { "brief": "Go", "detail": null }
+                                    ],
+                                    "multiple": false
+                                },
+                                { "brief": "还有什么补充？", "detail": null, "options": [], "multiple": null }
+                            ]
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let AgentEvent::NewInteraction { interaction } = event else {
+            panic!("unexpected event");
+        };
+        assert_eq!(interaction.interaction_id, 8);
+        let Interaction::Question { questions } = interaction.interaction else {
+            panic!("unexpected interaction");
+        };
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].brief, "使用哪个语言？");
+        assert_eq!(questions[0].detail.as_deref(), Some("后端服务"));
+        assert_eq!(questions[0].options.len(), 2);
+        assert_eq!(questions[0].options[0].brief, "Rust（推荐）");
+        assert_eq!(
+            questions[0].options[0].detail.as_deref(),
+            Some("现有技术栈")
+        );
+        assert_eq!(questions[0].options[1].detail, None);
+        assert_eq!(questions[0].multiple, Some(false));
+        assert!(questions[1].options.is_empty());
+        assert_eq!(questions[1].multiple, None);
+
+        let result = InteractionResult::Question {
+            answers: vec![QuestionAnswer {
+                selected_options: vec![1],
+                free_answer: "用 Go".to_owned(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({
+                "Question": {
+                    "answers": [{ "selected_options": [1], "free_answer": "用 Go" }]
+                }
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<InteractionResult>(json!({
+                "Question": { "answers": [{ "selected_options": [], "free_answer": "" }] }
+            }))
+            .unwrap(),
+            InteractionResult::Question {
+                answers: vec![QuestionAnswer::default()]
+            }
         );
     }
 
