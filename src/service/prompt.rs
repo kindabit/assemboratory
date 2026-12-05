@@ -95,6 +95,7 @@ pub fn fill_system_prompt(agent_name: &str, input_modalities: &[Modality]) -> St
             ("${os_version_arch}", &os_version_arch),
             ("${name}", &single_line(agent_name)),
             ("${input_modalities}", &input_modalities),
+            ("${tool_receipt}", &fill_tool_receipt())
         ],
     )
 }
