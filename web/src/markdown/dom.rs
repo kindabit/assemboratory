@@ -24,6 +24,7 @@ use crate::markdown::segment::BlockKind;
 
 #[derive(Clone, Debug)]
 struct MountedCode {
+    key: u64,
     text: web_sys::Text,
     lang: String,
     code: String,
@@ -33,6 +34,7 @@ struct MountedCode {
 struct MountedNode {
     node: Node,
     code: Option<MountedCode>,
+    children: Vec<MountedNode>,
     _listeners: Vec<Closure<dyn FnMut()>>,
     _key_listeners: Vec<Closure<dyn FnMut(web_sys::KeyboardEvent)>>,
 }
@@ -40,9 +42,9 @@ struct MountedNode {
 struct MountedBlock {
     sig: BlockSig,
     nodes: Vec<MountedNode>,
-    /// Render tree of a top-level paragraph, used to append text without
-    /// rebuilding the whole paragraph while it streams.
-    paragraph: Option<Vec<RenderNode>>,
+    /// Render tree of a non-code top-level block, used by the paragraph/code
+    /// append fast paths while the block streams.
+    rendered: Option<Vec<RenderNode>>,
 }
 
 fn first_changed(previous: &[BlockSig], current: &[BlockSig], numbers_changed: bool) -> usize {
@@ -157,6 +159,9 @@ impl MarkdownRenderer {
     pub fn finish(&mut self) {
         self.finished = true;
         self.sync(true);
+        for block in &mut self.mounted {
+            block.rendered = None;
+        }
     }
 
     #[allow(dead_code)]
@@ -293,7 +298,19 @@ impl MarkdownRenderer {
                 previous.sig = blocks[first].sig;
                 return;
             }
-            if let Some(suffix) = paragraph_append_suffix(previous.paragraph.as_deref(), &nodes)
+            if let Some((key, suffix)) = previous
+                .rendered
+                .as_deref()
+                .and_then(|previous| code_append_suffix(previous, &nodes))
+                && let Some(state) = find_code_state(&mut previous.nodes, key)
+            {
+                let _ = state.text.append_data(&suffix);
+                state.code.push_str(&suffix);
+                previous.sig = blocks[first].sig;
+                previous.rendered = Some(nodes);
+                return;
+            }
+            if let Some(suffix) = paragraph_append_suffix(previous.rendered.as_deref(), &nodes)
                 && let [mounted] = previous.nodes.as_slice()
                 && let Some(text) = mounted
                     .node
@@ -302,7 +319,7 @@ impl MarkdownRenderer {
             {
                 let _ = text.append_data(&suffix);
                 previous.sig = blocks[first].sig;
-                previous.paragraph = Some(nodes);
+                previous.rendered = Some(nodes);
                 return;
             }
         }
@@ -318,7 +335,7 @@ impl MarkdownRenderer {
 
         for block in &blocks[first..] {
             let nodes = model::build_block(block, &mut context, &self.options);
-            let paragraph = (block.kind == BlockKind::Paragraph).then(|| nodes.clone());
+            let rendered = (!self.finished && block.kind != BlockKind::Code).then(|| nodes.clone());
             let mut mounted_nodes = Vec::with_capacity(nodes.len());
             for node in &nodes {
                 let mounted = mount_node(document, node);
@@ -328,7 +345,7 @@ impl MarkdownRenderer {
             self.mounted.push(MountedBlock {
                 sig: block.sig,
                 nodes: mounted_nodes,
-                paragraph,
+                rendered,
             });
         }
     }
@@ -380,6 +397,82 @@ fn paragraph_append_suffix(
     }
 }
 
+/// Finds a single nested code block whose source was extended, leaving every
+/// other part of the render tree unchanged.
+fn code_append_suffix(previous: &[RenderNode], current: &[RenderNode]) -> Option<(u64, String)> {
+    if previous.len() != current.len() {
+        return None;
+    }
+    let mut found = None;
+    for (previous, current) in previous.iter().zip(current) {
+        match (previous, current) {
+            (
+                RenderNode::CodeBlock {
+                    key: previous_key,
+                    lang: previous_lang,
+                    code: previous_code,
+                    closed: false,
+                    ..
+                },
+                RenderNode::CodeBlock {
+                    key,
+                    lang,
+                    code,
+                    closed: false,
+                    ..
+                },
+            ) if previous_key == key && previous_lang == lang => {
+                if code == previous_code {
+                    continue;
+                }
+                if !code.starts_with(previous_code) || found.is_some() {
+                    return None;
+                }
+                found = Some((*key, code[previous_code.len()..].to_owned()));
+            }
+            (
+                RenderNode::Element {
+                    tag: previous_tag,
+                    attrs: previous_attrs,
+                    children: previous_children,
+                },
+                RenderNode::Element {
+                    tag,
+                    attrs,
+                    children,
+                },
+            ) if previous_tag == tag && previous_attrs == attrs => {
+                if previous == current {
+                    continue;
+                }
+                let inner = code_append_suffix(previous_children, children)?;
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(inner);
+            }
+            (previous, current) if previous == current => {}
+            _ => return None,
+        }
+    }
+    found
+}
+
+fn find_code_state(nodes: &mut [MountedNode], key: u64) -> Option<&mut MountedCode> {
+    for node in nodes {
+        if let Some(code) = node.code.as_mut()
+            && code.key == key
+            && code.open
+        {
+            return Some(code);
+        }
+        if let Some(found) = find_code_state(&mut node.children, key) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
     match node {
         RenderNode::Element {
@@ -391,13 +484,16 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
             for (name, value) in attrs {
                 let _ = element.set_attribute(name, value);
             }
+            let mut mounted_children = Vec::with_capacity(children.len());
             for child in children {
                 let mounted = mount_node(document, child);
                 let _ = element.append_child(&mounted.node);
+                mounted_children.push(mounted);
             }
             MountedNode {
                 node: element.into(),
                 code: None,
+                children: mounted_children,
                 _listeners: Vec::new(),
                 _key_listeners: Vec::new(),
             }
@@ -405,6 +501,7 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
         RenderNode::Text(text) => MountedNode {
             node: document.create_text_node(text).into(),
             code: None,
+            children: Vec::new(),
             _listeners: Vec::new(),
             _key_listeners: Vec::new(),
         },
@@ -415,6 +512,7 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
             MountedNode {
                 node: element.into(),
                 code: None,
+                children: Vec::new(),
                 _listeners: Vec::new(),
                 _key_listeners: Vec::new(),
             }
@@ -441,6 +539,7 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
             MountedNode {
                 node: element.into(),
                 code: None,
+                children: Vec::new(),
                 _listeners: Vec::new(),
                 _key_listeners: Vec::new(),
             }
@@ -496,6 +595,7 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
             MountedNode {
                 node,
                 code: None,
+                children: Vec::new(),
                 _listeners: listeners,
                 _key_listeners: key_listeners,
             }
@@ -505,8 +605,8 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
             code,
             closed,
             highlighted,
-            ..
-        } => mount_code_block(document, lang, code, *closed, highlighted.as_deref()),
+            key,
+        } => mount_code_block(document, lang, code, *closed, highlighted.as_deref(), *key),
     }
 }
 
@@ -516,6 +616,7 @@ fn mount_code_block(
     code: &str,
     closed: bool,
     highlighted: Option<&str>,
+    key: u64,
 ) -> MountedNode {
     let wrapper = create_element(document, "div");
     let _ = wrapper.set_attribute("class", "code-block");
@@ -558,6 +659,7 @@ fn mount_code_block(
 
     let listeners = vec![attach_copy_handler(&copy, &code_element)];
     let code = text_node.map(|text| MountedCode {
+        key,
         text,
         lang: lang.to_owned(),
         code: code.to_owned(),
@@ -566,6 +668,7 @@ fn mount_code_block(
     MountedNode {
         node: wrapper.into(),
         code,
+        children: Vec::new(),
         _listeners: listeners,
         _key_listeners: Vec::new(),
     }
@@ -813,6 +916,55 @@ mod tests {
     }
 
     #[test]
+    fn code_append_suffix_finds_a_nested_open_code_block() {
+        let previous = vec![RenderNode::element(
+            "blockquote",
+            vec![
+                RenderNode::element("p", vec![RenderNode::Text("quote".to_owned())]),
+                RenderNode::CodeBlock {
+                    lang: "rust".to_owned(),
+                    code: "fn main".to_owned(),
+                    closed: false,
+                    highlighted: None,
+                    key: 7,
+                },
+            ],
+        )];
+        let current = vec![RenderNode::element(
+            "blockquote",
+            vec![
+                RenderNode::element("p", vec![RenderNode::Text("quote".to_owned())]),
+                RenderNode::CodeBlock {
+                    lang: "rust".to_owned(),
+                    code: "fn main() {}".to_owned(),
+                    closed: false,
+                    highlighted: None,
+                    key: 7,
+                },
+            ],
+        )];
+        assert_eq!(
+            code_append_suffix(&previous, &current),
+            Some((7, "() {}".to_owned()))
+        );
+
+        let changed_prose = vec![RenderNode::element(
+            "blockquote",
+            vec![
+                RenderNode::element("p", vec![RenderNode::Text("changed".to_owned())]),
+                RenderNode::CodeBlock {
+                    lang: "rust".to_owned(),
+                    code: "fn main() {}".to_owned(),
+                    closed: false,
+                    highlighted: None,
+                    key: 7,
+                },
+            ],
+        )];
+        assert!(code_append_suffix(&previous, &changed_prose).is_none());
+    }
+
+    #[test]
     fn renderer_starts_empty() {
         let renderer = MarkdownRenderer::new();
         assert!(renderer.is_empty());
@@ -848,6 +1000,8 @@ mod tests {
             "# Title\n\nA **bold** paragraph with `code`.\n\n- one\n- two\n",
             "***注意：***中文\n\n[https://example.com](https://other.example)\n",
             "> [!WARNING]\n> careful\n\n```rust\nfn main() {}\n```\n",
+            "> ```rust\n> fn main() {}\n> ```\n",
+            "- one\n\n  - ```mermaid\n    graph TD; A-->B\n    ```\n",
             "| a | b |\n|---|---|\n| 1 | 2 |\n\nfootnote[^1]\n\n[^1]: note\n",
             "hello*world and 2**3 and M*A*S*H\n",
         ] {

@@ -11,7 +11,7 @@ use pulldown_cmark::{Alignment, Event, Tag, TagEnd};
 use crate::markdown::{
     cjk::{self, InlinePiece},
     highlight, sanitize,
-    segment::{Block, BlockKind},
+    segment::{code_fence_closed, Block, BlockKind},
 };
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -217,9 +217,9 @@ pub fn build_block(
         return vec![RenderNode::element("hr", Vec::new())];
     }
 
-    let mut builder = Builder::new(context);
-    for (event, _) in &block.events {
-        builder.event(event);
+    let mut builder = Builder::new(context, block.source, block.open, options);
+    for (event, range) in &block.events {
+        builder.event(event, range);
     }
     builder.finish(block)
 }
@@ -345,11 +345,21 @@ impl Frame {
     }
 }
 
+struct CodeState {
+    lang: String,
+    code: String,
+    key: u64,
+    closed: bool,
+}
+
 struct Builder<'a> {
     context: &'a mut RenderContext,
+    source: &'a str,
+    block_open: bool,
+    options: &'a RenderOptions,
     root: Vec<RenderNode>,
     stack: Vec<Frame>,
-    code: Option<(String, String)>,
+    code: Option<CodeState>,
     table: Option<TableState>,
     pending_text: String,
     footnotes: Vec<usize>,
@@ -365,9 +375,17 @@ struct TableState {
 }
 
 impl<'a> Builder<'a> {
-    fn new(context: &'a mut RenderContext) -> Self {
+    fn new(
+        context: &'a mut RenderContext,
+        source: &'a str,
+        block_open: bool,
+        options: &'a RenderOptions,
+    ) -> Self {
         Self {
             context,
+            source,
+            block_open,
+            options,
             root: Vec::new(),
             stack: Vec::new(),
             code: None,
@@ -426,26 +444,37 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn event(&mut self, event: &Event<'_>) {
-        if let Some((_, code)) = &mut self.code {
+    fn event(&mut self, event: &Event<'_>, range: &std::ops::Range<usize>) {
+        if let Some(state) = &mut self.code {
             match event {
-                Event::Text(text) => code.push_str(text),
+                Event::Text(text) => state.code.push_str(text),
                 Event::End(TagEnd::CodeBlock) => {
-                    let (lang, code) = self.code.take().unwrap_or_default();
-                    let key = {
-                        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-                        for byte in lang.bytes().chain([0]).chain(code.bytes()) {
-                            hash ^= u64::from(byte);
-                            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-                        }
-                        hash
-                    };
-                    let node = RenderNode::CodeBlock {
+                    let CodeState {
                         lang,
                         code,
-                        closed: true,
-                        highlighted: None,
                         key,
+                        closed,
+                    } = self.code.take().unwrap_or_else(|| CodeState {
+                        lang: String::new(),
+                        code: String::new(),
+                        key: 0,
+                        closed: true,
+                    });
+                    let node = if lang == "mermaid" && closed {
+                        RenderNode::Diagram { source: code, key }
+                    } else {
+                        let highlighted = if self.options.highlight && closed && !lang.is_empty() {
+                            highlight::highlight(&lang, &code)
+                        } else {
+                            None
+                        };
+                        RenderNode::CodeBlock {
+                            lang,
+                            code,
+                            closed,
+                            highlighted,
+                            key,
+                        }
                     };
                     self.append(node);
                 }
@@ -467,7 +496,7 @@ impl<'a> Builder<'a> {
         }
 
         match event {
-            Event::Start(tag) => self.start(tag),
+            Event::Start(tag) => self.start(tag, range),
             Event::End(tag) => self.end(*tag),
             Event::Code(code) => self.append(RenderNode::element(
                 "code",
@@ -532,7 +561,7 @@ impl<'a> Builder<'a> {
         self.inline_text(&text);
     }
 
-    fn start(&mut self, tag: &Tag<'_>) {
+    fn start(&mut self, tag: &Tag<'_>, range: &std::ops::Range<usize>) {
         match tag {
             Tag::Paragraph => self.push_element("p", Vec::new()),
             Tag::Heading { level, .. } => {
@@ -569,7 +598,19 @@ impl<'a> Builder<'a> {
                     }
                     pulldown_cmark::CodeBlockKind::Indented => String::new(),
                 };
-                self.code = Some((lang, String::new()));
+                let closed = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(_) => {
+                        code_fence_closed(Some(tag), &self.source[range.clone()])
+                            || !self.block_open
+                    }
+                    pulldown_cmark::CodeBlockKind::Indented => true,
+                };
+                self.code = Some(CodeState {
+                    lang,
+                    code: String::new(),
+                    key: nested_code_key(range.start),
+                    closed,
+                });
             }
             Tag::HtmlBlock => {
                 self.push_element("div", vec![("class", "markdown-raw-html".to_owned())])
@@ -732,6 +773,13 @@ fn is_http_url(href: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://")
 }
 
+/// Nested code blocks use their opening source offset as a stable identity
+/// while the tail grows. The high bit keeps this namespace distinct from the
+/// top-level block-signature keys used by `build_code_block`.
+fn nested_code_key(offset: usize) -> u64 {
+    0x8000_0000_0000_0000 | offset as u64
+}
+
 fn alert_info(kind: pulldown_cmark::BlockQuoteKind) -> (&'static str, &'static str) {
     match kind {
         pulldown_cmark::BlockQuoteKind::Note => ("markdown-alert-note", "注意"),
@@ -889,5 +937,70 @@ mod tests {
         assert!(debug.contains("tag: \"strong\""));
         assert!(debug.contains("tag: \"em\""));
         assert!(!document.plain_text().contains("***"));
+    }
+
+    fn find_code(node: &RenderNode) -> Option<&RenderNode> {
+        match node {
+            RenderNode::Element { children, .. } => children.iter().find_map(find_code),
+            RenderNode::CodeBlock { .. } => Some(node),
+            _ => None,
+        }
+    }
+
+    fn find_diagram(node: &RenderNode) -> Option<&RenderNode> {
+        match node {
+            RenderNode::Element { children, .. } => children.iter().find_map(find_diagram),
+            RenderNode::Diagram { .. } => Some(node),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn nested_code_blocks_honor_fence_state_and_highlight() {
+        let source = "> ```rust\n> fn main() {}\n> ```\n";
+        let blocks = segment::parse(source, false);
+        let document = build_document(&blocks, &RenderOptions { highlight: true });
+        let code = document.blocks[0]
+            .nodes
+            .iter()
+            .find_map(find_code)
+            .expect("nested code block");
+        assert!(matches!(
+            code,
+            RenderNode::CodeBlock {
+                closed: true,
+                highlighted: Some(_),
+                ..
+            }
+        ));
+
+        let open = "> ```rust\n> fn main";
+        let blocks = segment::parse(open, false);
+        let document = build_document(&blocks, &RenderOptions { highlight: true });
+        let code = document.blocks[0]
+            .nodes
+            .iter()
+            .find_map(find_code)
+            .expect("open nested code block");
+        assert!(matches!(
+            code,
+            RenderNode::CodeBlock {
+                closed: false,
+                highlighted: None,
+                ..
+            }
+        ));
+
+        let mermaid = "- ```mermaid\n  graph TD; A-->B\n  ```\n";
+        let blocks = segment::parse(mermaid, false);
+        let document = build_document(&blocks, &RenderOptions { highlight: true });
+        assert!(
+            document.blocks[0]
+                .nodes
+                .iter()
+                .find_map(find_diagram)
+                .is_some(),
+            "nested mermaid fence should become a Diagram"
+        );
     }
 }

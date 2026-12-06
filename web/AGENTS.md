@@ -92,13 +92,13 @@ cargo run --release
 
 ## Markdown 增量渲染
 
-Agent 的 Output/Cot 与历史消息都经过 `markdown/`：每帧重新解析缓冲文本，按顶层块计算双哈希签名，只重建第一个变化块及其后的 DOM。未闭合的代码围栏用 `Text::append_data` 追加；普通段落只有末尾文本增长时也直接追加文本节点，避免整段重建，保留选区和滚动位置。
+Agent 的 Output/Cot 与历史消息都经过 `markdown/`：每帧重新解析缓冲文本，按顶层块计算双哈希签名，只重建第一个变化块及其后的 DOM。未闭合的代码围栏（包括引用块、列表里的嵌套代码）用 `Text::append_data` 追加；普通段落只有末尾文本增长时也直接追加文本节点，避免整段重建，保留选区和滚动位置。
 
 流式愈合只作用于最后一个块：`heal.rs` 调用 `remend` 处理链接、行内代码、块级公式、setext 标题、单波浪号和比较运算符，并移植上游的强调定界符匹配来闭合粗体/斜体/删除线；代码块不愈合。`document.rs` 还会扣留裸列表标记、未完成的围栏行和正在输入的表格分隔行，避免闪烁。
 
 `cjk.rs` 在 `Text` 事件上处理 CJK 强调（如 `**注意：**中文`、`中文_斜体_中文`）、裸链接（`http(s)://`、`www.`、`mailto:`）与 CJK 标点边界；`emoji.rs` 把 `:rocket:` 替换为 🚀。这两步只作用于正文文本，不进入代码、行内代码或数学。
 
-富块：闭合的代码围栏用 syntect 高亮并带语言标签/复制按钮；公式通过 `vendor/katex.min.js` 渲染；mermaid 只在围栏闭合后懒加载 `vendor/mermaid.min.js`，以 `securityLevel: "strict"` 渲染并净化 SVG，点击图表（或聚焦后按 Enter/Space）会用宽弹窗显示大图；弹窗默认按 SVG 原始尺寸显示，并支持适应宽度与 50%–300% 缩放，切换时保持弹窗高度不变，底部可查看源码；表格横向滚动；脚注、任务列表、GFM 提示块和图片（懒加载、`no-referrer`）都有对应结构。原始 HTML 一律按文本转义，链接/图片 URL 走白名单。mermaid 使用 `base` 主题和工作台米色/砖红/绿色调色板，gitGraph 分支、mindmap 分层和流程图节点都统一配色；SVG 净化后仍保留内部样式。
+富块：闭合的代码围栏用 syntect 高亮并带语言标签/复制按钮，引用块和列表里的代码块也走同一套渲染与追加快路径；公式通过 `vendor/katex.min.js` 渲染；mermaid 只在围栏闭合后懒加载 `vendor/mermaid.min.js`，以 `securityLevel: "strict"` 渲染并净化 SVG，点击图表（或聚焦后按 Enter/Space）会用宽弹窗显示大图；弹窗默认按 SVG 原始尺寸显示，并支持适应宽度与 50%–300% 缩放，切换时保持弹窗高度不变，底部可查看源码；表格横向滚动；脚注、任务列表、GFM 提示块和图片（懒加载、`no-referrer`）都有对应结构。原始 HTML 一律按文本转义，链接/图片 URL 走白名单。mermaid 使用 `base` 主题和工作台米色/砖红/绿色调色板，gitGraph 分支、mindmap 分层和流程图节点都统一配色；SVG 净化后仍保留内部样式。
 
 纯逻辑模块（`document`、`segment`、`heal`、`cjk`、`emoji`、`model`、`sanitize`）不依赖 DOM，`cargo test` 在主机上验证分块无关性、最终一致性、无未闭合标记、安全清单与性能护栏。第三方来源与许可见 `src/markdown/THIRD_PARTY_NOTICES.md`。
 

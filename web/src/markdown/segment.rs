@@ -61,6 +61,8 @@ pub struct Block<'a> {
     /// Source range of the top-level block, after healing.
     #[allow(dead_code)]
     pub range: Range<usize>,
+    /// Source text of the document this block was parsed from.
+    pub source: &'a str,
     pub kind: BlockKind,
     pub events: Vec<EventWithRange<'a>>,
     /// True for a streaming tail that can still be extended.
@@ -137,6 +139,7 @@ pub fn parse<'a>(source: &'a str, final_: bool) -> Vec<Block<'a>> {
                         || code_fence_closed(tag_of_last_start(&events), &source[start..range.end]);
                     blocks.push(Block {
                         range: start..range.end,
+                        source,
                         kind,
                         events,
                         open: false,
@@ -152,6 +155,7 @@ pub fn parse<'a>(source: &'a str, final_: bool) -> Vec<Block<'a>> {
             }
             Event::Rule if depth == 0 => blocks.push(Block {
                 range: range.clone(),
+                source,
                 kind: BlockKind::Rule,
                 events: vec![(event.clone(), range.clone())],
                 open: false,
@@ -175,6 +179,7 @@ pub fn parse<'a>(source: &'a str, final_: bool) -> Vec<Block<'a>> {
                     };
                     blocks.push(Block {
                         range: range.clone(),
+                        source,
                         kind,
                         events: vec![(event.clone(), range.clone())],
                         open: false,
@@ -235,7 +240,7 @@ fn tag_of_last_start<'a>(events: &'a [EventWithRange<'a>]) -> Option<&'a Tag<'a>
     })
 }
 
-fn code_fence_closed(tag: Option<&Tag<'_>>, source: &str) -> bool {
+pub(crate) fn code_fence_closed(tag: Option<&Tag<'_>>, source: &str) -> bool {
     let Some(Tag::CodeBlock(kind)) = tag else {
         return true;
     };
