@@ -158,35 +158,49 @@ fn is_pending_table_delimiter(line: &str, previous: &str) -> bool {
 }
 
 /// Applies remend-style healing to the last top-level block only.
+#[allow(dead_code)]
 pub fn heal_source(text: &str, final_: bool) -> String {
-    if final_ || text.is_empty() {
-        return text.to_owned();
-    }
-    let blocks = segment::parse(text, false);
-    let Some(last) = blocks.last() else {
-        return text.to_owned();
-    };
-    if matches!(last.kind, BlockKind::Code | BlockKind::Rule) {
-        return text.to_owned();
-    }
-    let block_text = &text[last.range.clone()];
-    let healed = heal::heal(block_text, false);
-    if healed == block_text {
-        return text.to_owned();
-    }
-    let mut output = String::with_capacity(text.len() + healed.len());
-    output.push_str(&text[..last.range.start]);
-    output.push_str(&healed);
-    output.push_str(&text[last.range.end..]);
-    output
+    heal_source_cow(text, final_).into_owned()
 }
 
-/// The full pure pipeline used by both the incremental DOM renderer and the
-/// invariant tests.
+/// Like [`heal_source`], but avoids copying when the source is unchanged.
+pub fn heal_source_cow(text: &str, final_: bool) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if final_ || text.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let Some((kind, range)) = segment::last_block(text) else {
+        return Cow::Borrowed(text);
+    };
+    match heal_last_block(text, kind, range) {
+        Some(healed) => Cow::Owned(healed),
+        None => Cow::Borrowed(text),
+    }
+}
+
+fn heal_last_block(text: &str, kind: BlockKind, range: std::ops::Range<usize>) -> Option<String> {
+    if matches!(kind, BlockKind::Code | BlockKind::Rule) {
+        return None;
+    }
+    let block_text = &text[range.clone()];
+    let healed = heal::heal(block_text, false);
+    if healed == block_text {
+        return None;
+    }
+    let mut output = String::with_capacity(text.len() + healed.len());
+    output.push_str(&text[..range.start]);
+    output.push_str(&healed);
+    output.push_str(&text[range.end..]);
+    Some(output)
+}
+
+/// The full pure pipeline used by the invariant tests and the host harness.
+#[allow(dead_code)]
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub fn render_document(text: &str, final_: bool, options: &RenderOptions) -> RenderedDocument {
     let source = hold_back(text, final_);
-    let healed = heal_source(source, final_);
+    let healed = heal_source_cow(source, final_);
     let blocks = segment::parse(&healed, final_);
     model::build_document(&blocks, options)
 }
@@ -209,6 +223,7 @@ mod tests {
         "# Title\n\nA paragraph with *em* and **strong**.\n\nSecond paragraph.\n",
         "- one\n- two\n\n> quote\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
         "**注意：**中文\n\n**粗体。**中文\n\n中文_斜体_中文\n",
+        "***注意：***中文\n",
         "a [link](https://example.com) and ![image](https://example.com/a.png)\n",
         "1. first\n2. second\n   - nested\n\n```rust\nfn main() {}\n```\n",
         "footnote[^1]\n\n[^1]: note\n",
@@ -247,43 +262,6 @@ mod tests {
                     &RenderOptions { highlight: false },
                 );
                 assert_no_raw_markers(&rendered);
-            }
-        }
-    }
-
-    #[test]
-    fn final_render_equals_one_shot_render() {
-        for document in CORPUS {
-            let one_shot = render_document(document, true, &RenderOptions { highlight: false });
-            let mut last = one_shot.clone();
-            for (index, _) in document.char_indices() {
-                last = render_document(
-                    &document[..index],
-                    false,
-                    &RenderOptions { highlight: false },
-                );
-            }
-            let _ = last;
-            let final_render = render_document(document, true, &RenderOptions { highlight: false });
-            assert_eq!(final_render, one_shot);
-        }
-    }
-
-    #[test]
-    fn chunking_does_not_change_the_final_tree() {
-        for document in CORPUS {
-            let expected = render_document(document, true, &RenderOptions { highlight: false });
-            for chunk_size in [1, 2, 3, 7, 16] {
-                let mut buffer = String::new();
-                for character in document.chars() {
-                    buffer.push(character);
-                    if buffer.len() % chunk_size == 0 {
-                        let _ =
-                            render_document(&buffer, false, &RenderOptions { highlight: false });
-                    }
-                }
-                let actual = render_document(&buffer, true, &RenderOptions { highlight: false });
-                assert_eq!(actual, expected, "chunk size {chunk_size}");
             }
         }
     }

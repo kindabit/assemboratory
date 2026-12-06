@@ -11,7 +11,10 @@
 //!   (Apache-2.0, commit in temp/markdown-rendering/README.md)
 //! - raphlinus/pulldown-cmark `src/cjk.rs` (MIT, CJK-friendly flanking)
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use remend::{LinkMode, RemendOptions};
 
@@ -53,6 +56,9 @@ pub fn heal(text: &str, final_: bool) -> String {
 /// alt text and show a placeholder, so complete the trailing image markup
 /// before handing the block to the renderer.
 fn complete_incomplete_images(text: &str) -> String {
+    if !text.contains("![") {
+        return text.to_owned();
+    }
     let scan = Scan::new(text);
     let from = find_inline_block_start(&scan);
     let bytes = text.as_bytes();
@@ -257,10 +263,10 @@ struct Scan {
     regions: Vec<u8>,
     open_fence: Option<OpenFence>,
     open_span: Option<OpenSpan>,
-    math_mask: Option<Vec<bool>>,
-    link_url_mask: Option<Vec<bool>>,
-    html_tag_mask: Option<Vec<bool>>,
-    autolink_mask: Option<Vec<bool>>,
+    math_mask: OnceCell<Vec<bool>>,
+    link_url_mask: OnceCell<Vec<bool>>,
+    html_tag_mask: OnceCell<Vec<bool>>,
+    autolink_mask: OnceCell<Vec<bool>>,
 }
 
 impl Scan {
@@ -270,18 +276,13 @@ impl Scan {
             regions: vec![Region::Prose as u8; text.len()],
             open_fence: None,
             open_span: None,
-            math_mask: None,
-            link_url_mask: None,
-            html_tag_mask: None,
-            autolink_mask: None,
+            math_mask: OnceCell::new(),
+            link_url_mask: OnceCell::new(),
+            html_tag_mask: OnceCell::new(),
+            autolink_mask: OnceCell::new(),
         };
         scan.open_fence = paint_fences(text, &mut scan.regions);
         scan.open_span = paint_spans(text, &mut scan.regions);
-        // Build the lazily-used masks once so all later queries are cheap.
-        scan.build_math_mask();
-        scan.build_link_url_mask();
-        scan.build_html_tag_mask();
-        scan.build_autolink_mask();
         scan
     }
 
@@ -319,204 +320,202 @@ impl Scan {
             && !self.in_autolink_at(index)
     }
 
-    fn build_math_mask(&mut self) -> &[bool] {
-        if self.math_mask.is_none() {
+    fn build_math_mask(&self) -> &[bool] {
+        self.math_mask.get_or_init(|| {
+            if !(self.text.contains('$') || self.text.contains("\\(") || self.text.contains("\\["))
+            {
+                return Vec::new();
+            }
             let mut mask = vec![false; self.text.len()];
-            if self.text.contains('$') || self.text.contains("\\(") || self.text.contains("\\[") {
-                #[derive(Clone, Copy, PartialEq)]
-                enum MathContext {
-                    None,
-                    InlineDollar,
-                    BlockDollar,
-                    InlineLatex,
-                    BlockLatex,
+            #[derive(Clone, Copy, PartialEq)]
+            enum MathContext {
+                None,
+                InlineDollar,
+                BlockDollar,
+                InlineLatex,
+                BlockLatex,
+            }
+            let mut context = MathContext::None;
+            let bytes = self.text.as_bytes();
+            let mut index = 0;
+            while index < bytes.len() {
+                mask[index] = context != MathContext::None;
+                if !matches!(self.region(index), Region::Prose | Region::CodeSpanOpen) {
+                    index += 1;
+                    continue;
                 }
-                let mut context = MathContext::None;
-                let bytes = self.text.as_bytes();
-                let mut index = 0;
-                while index < bytes.len() {
-                    mask[index] = context != MathContext::None;
-                    if !matches!(self.region(index), Region::Prose | Region::CodeSpanOpen) {
-                        index += 1;
-                        continue;
-                    }
-                    let next = bytes.get(index + 1).copied();
-                    if bytes[index] == b'\\' {
-                        match next {
-                            Some(b'(') if context == MathContext::None => {
-                                context = MathContext::InlineLatex;
-                                mask[index] = false;
-                                if index + 1 < mask.len() {
-                                    mask[index + 1] = true;
-                                }
-                                index += 2;
-                                continue;
+                let next = bytes.get(index + 1).copied();
+                if bytes[index] == b'\\' {
+                    match next {
+                        Some(b'(') if context == MathContext::None => {
+                            context = MathContext::InlineLatex;
+                            mask[index] = false;
+                            if index + 1 < mask.len() {
+                                mask[index + 1] = true;
                             }
-                            Some(b')') if context == MathContext::InlineLatex => {
-                                context = MathContext::None;
-                                mask[index] = true;
-                                if index + 1 < mask.len() {
-                                    mask[index + 1] = false;
-                                }
-                                index += 2;
-                                continue;
-                            }
-                            Some(b'[') if context == MathContext::None => {
-                                context = MathContext::BlockLatex;
-                                mask[index] = false;
-                                if index + 1 < mask.len() {
-                                    mask[index + 1] = true;
-                                }
-                                index += 2;
-                                continue;
-                            }
-                            Some(b']') if context == MathContext::BlockLatex => {
-                                context = MathContext::None;
-                                mask[index] = true;
-                                if index + 1 < mask.len() {
-                                    mask[index + 1] = false;
-                                }
-                                index += 2;
-                                continue;
-                            }
-                            Some(b'$') => {
-                                index += 2;
-                                continue;
-                            }
-                            _ => {}
+                            index += 2;
+                            continue;
                         }
-                    }
-                    if bytes[index] == b'$'
-                        && !matches!(context, MathContext::InlineLatex | MathContext::BlockLatex)
-                    {
-                        let block = next == Some(b'$');
-                        context = if block {
-                            if context == MathContext::BlockDollar {
-                                MathContext::None
-                            } else {
-                                MathContext::BlockDollar
+                        Some(b')') if context == MathContext::InlineLatex => {
+                            context = MathContext::None;
+                            mask[index] = true;
+                            if index + 1 < mask.len() {
+                                mask[index + 1] = false;
                             }
-                        } else if context == MathContext::BlockDollar {
-                            MathContext::BlockDollar
-                        } else if context == MathContext::InlineDollar {
+                            index += 2;
+                            continue;
+                        }
+                        Some(b'[') if context == MathContext::None => {
+                            context = MathContext::BlockLatex;
+                            mask[index] = false;
+                            if index + 1 < mask.len() {
+                                mask[index + 1] = true;
+                            }
+                            index += 2;
+                            continue;
+                        }
+                        Some(b']') if context == MathContext::BlockLatex => {
+                            context = MathContext::None;
+                            mask[index] = true;
+                            if index + 1 < mask.len() {
+                                mask[index + 1] = false;
+                            }
+                            index += 2;
+                            continue;
+                        }
+                        Some(b'$') => {
+                            index += 2;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                if bytes[index] == b'$'
+                    && !matches!(context, MathContext::InlineLatex | MathContext::BlockLatex)
+                {
+                    let block = next == Some(b'$');
+                    context = if block {
+                        if context == MathContext::BlockDollar {
                             MathContext::None
                         } else {
-                            MathContext::InlineDollar
-                        };
-                        mask[index] = context != MathContext::None;
-                        if block && index + 1 < mask.len() {
-                            mask[index + 1] = context != MathContext::None;
+                            MathContext::BlockDollar
                         }
-                        index += if block { 2 } else { 1 };
-                        continue;
+                    } else if context == MathContext::BlockDollar {
+                        MathContext::BlockDollar
+                    } else if context == MathContext::InlineDollar {
+                        MathContext::None
+                    } else {
+                        MathContext::InlineDollar
+                    };
+                    mask[index] = context != MathContext::None;
+                    if block && index + 1 < mask.len() {
+                        mask[index + 1] = context != MathContext::None;
                     }
-                    index += 1;
+                    index += if block { 2 } else { 1 };
+                    continue;
                 }
+                index += 1;
             }
-            self.math_mask = Some(mask);
-        }
-        self.math_mask.as_deref().unwrap_or(&[])
+            mask
+        })
     }
 
     fn in_math_at(&self, index: usize) -> bool {
         if index >= self.text.len() {
             return false;
         }
-        self.math_mask
-            .as_deref()
-            .and_then(|mask| mask.get(index))
-            .copied()
-            .unwrap_or(false)
+        self.build_math_mask().get(index).copied().unwrap_or(false)
     }
 
-    fn build_link_url_mask(&mut self) -> &[bool] {
-        if self.link_url_mask.is_none() {
-            let mut mask = vec![false; self.text.len()];
-            if self.text.contains("](") {
-                let bytes = self.text.as_bytes();
-                let mut line_start = 0;
-                while line_start < bytes.len() {
-                    let line_end = self.text[line_start..]
-                        .find('\n')
-                        .map_or(bytes.len(), |offset| line_start + offset);
-                    let mut closer_follows = vec![false; line_end - line_start];
-                    let mut seen_closer = false;
-                    for index in (line_start..line_end).rev() {
-                        if bytes[index] == b')' && self.regions[index] == Region::Prose as u8 {
-                            seen_closer = true;
-                        }
-                        closer_follows[index - line_start] = seen_closer;
-                    }
-                    let mut in_url = false;
-                    for index in line_start..line_end {
-                        if in_url && closer_follows[index - line_start] {
-                            mask[index] = true;
-                        }
-                        if self.regions[index] != Region::Prose as u8 {
-                            continue;
-                        }
-                        if bytes[index] == b')' {
-                            in_url = false;
-                        } else if bytes[index] == b'(' {
-                            in_url = index > 0 && bytes[index - 1] == b']';
-                        }
-                    }
-                    line_start = line_end + 1;
-                }
+    fn build_link_url_mask(&self) -> &[bool] {
+        self.link_url_mask.get_or_init(|| {
+            if !self.text.contains("](") {
+                return Vec::new();
             }
-            self.link_url_mask = Some(mask);
-        }
-        self.link_url_mask.as_deref().unwrap_or(&[])
-    }
-
-    fn in_link_url_at(&self, index: usize) -> bool {
-        self.link_url_mask
-            .as_deref()
-            .and_then(|mask| mask.get(index))
-            .copied()
-            .unwrap_or(false)
-    }
-
-    fn build_html_tag_mask(&mut self) -> &[bool] {
-        if self.html_tag_mask.is_none() {
             let mut mask = vec![false; self.text.len()];
-            if self.text.contains('<') {
-                let mut in_tag = false;
-                for (index, byte) in self.text.bytes().enumerate() {
-                    if byte == b'\n' {
-                        in_tag = false;
-                        continue;
+            let bytes = self.text.as_bytes();
+            let mut line_start = 0;
+            while line_start < bytes.len() {
+                let line_end = self.text[line_start..]
+                    .find('\n')
+                    .map_or(bytes.len(), |offset| line_start + offset);
+                let mut closer_follows = vec![false; line_end - line_start];
+                let mut seen_closer = false;
+                for index in (line_start..line_end).rev() {
+                    if bytes[index] == b')' && self.regions[index] == Region::Prose as u8 {
+                        seen_closer = true;
                     }
-                    mask[index] = in_tag;
+                    closer_follows[index - line_start] = seen_closer;
+                }
+                let mut in_url = false;
+                for index in line_start..line_end {
+                    if in_url && closer_follows[index - line_start] {
+                        mask[index] = true;
+                    }
                     if self.regions[index] != Region::Prose as u8 {
                         continue;
                     }
-                    if byte == b'>' {
-                        in_tag = false;
-                    } else if byte == b'<' {
-                        let next = self.text.as_bytes().get(index + 1).copied();
-                        in_tag =
-                            next.is_some_and(|next| next.is_ascii_alphabetic() || next == b'/');
+                    if bytes[index] == b')' {
+                        in_url = false;
+                    } else if bytes[index] == b'(' {
+                        in_url = index > 0 && bytes[index - 1] == b']';
                     }
                 }
+                line_start = line_end + 1;
             }
-            self.html_tag_mask = Some(mask);
-        }
-        self.html_tag_mask.as_deref().unwrap_or(&[])
+            mask
+        })
     }
 
-    fn in_html_tag_at(&self, index: usize) -> bool {
-        self.html_tag_mask
-            .as_deref()
-            .and_then(|mask| mask.get(index))
+    fn in_link_url_at(&self, index: usize) -> bool {
+        self.build_link_url_mask()
+            .get(index)
             .copied()
             .unwrap_or(false)
     }
 
-    fn build_autolink_mask(&mut self) -> &[bool] {
-        if self.autolink_mask.is_none() {
+    fn build_html_tag_mask(&self) -> &[bool] {
+        self.html_tag_mask.get_or_init(|| {
+            if !self.text.contains('<') {
+                return Vec::new();
+            }
             let mut mask = vec![false; self.text.len()];
+            let mut in_tag = false;
+            for (index, byte) in self.text.bytes().enumerate() {
+                if byte == b'\n' {
+                    in_tag = false;
+                    continue;
+                }
+                mask[index] = in_tag;
+                if self.regions[index] != Region::Prose as u8 {
+                    continue;
+                }
+                if byte == b'>' {
+                    in_tag = false;
+                } else if byte == b'<' {
+                    let next = self.text.as_bytes().get(index + 1).copied();
+                    in_tag = next.is_some_and(|next| next.is_ascii_alphabetic() || next == b'/');
+                }
+            }
+            mask
+        })
+    }
+
+    fn in_html_tag_at(&self, index: usize) -> bool {
+        self.build_html_tag_mask()
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    fn build_autolink_mask(&self) -> &[bool] {
+        self.autolink_mask.get_or_init(|| {
             let lower = self.text.to_ascii_lowercase();
+            if !lower.contains("http://") && !lower.contains("https://") && !lower.contains("www.")
+            {
+                return Vec::new();
+            }
+            let mut mask = vec![false; self.text.len()];
             let mut search_from = 0;
             while let Some(relative) = lower[search_from..].find("http://") {
                 let start = search_from + relative;
@@ -541,9 +540,8 @@ impl Scan {
                     mark_autolink(&mut mask, &lower, start, 4, false);
                 }
             }
-            self.autolink_mask = Some(mask);
-        }
-        self.autolink_mask.as_deref().unwrap_or(&[])
+            mask
+        })
     }
 
     fn autolink_context(&self, start: usize) -> bool {
@@ -553,9 +551,8 @@ impl Scan {
     }
 
     fn in_autolink_at(&self, index: usize) -> bool {
-        self.autolink_mask
-            .as_deref()
-            .and_then(|mask| mask.get(index))
+        self.build_autolink_mask()
+            .get(index)
             .copied()
             .unwrap_or(false)
     }
@@ -1580,6 +1577,12 @@ fn close_candidate_score(
 }
 
 fn heal_emphasis(text: &str) -> String {
+    if !text
+        .chars()
+        .any(|character| matches!(character, '*' | '_' | '~'))
+    {
+        return text.to_owned();
+    }
     let insert_at = find_insertion_point(text);
     let scan = Scan::new(text);
     let from = find_inline_block_start(&scan);
@@ -1716,7 +1719,11 @@ pub enum EmphasisKind {
 /// CommonMark flanking rules left as literal text (the CJK cases) and returns
 /// marker-free span boundaries.
 pub fn cjk_emphasis_spans(text: &str) -> Vec<EmphasisSpan> {
-    if !text.chars().any(is_cjk_character) {
+    if !text.chars().any(is_cjk_character)
+        || !text
+            .chars()
+            .any(|character| matches!(character, '*' | '_' | '~'))
+    {
         return Vec::new();
     }
     let scan = Scan::new(text);
@@ -1880,6 +1887,23 @@ mod tests {
         ] {
             let once = healed(input);
             assert_eq!(healed(&once), once, "not idempotent for {input:?}");
+        }
+    }
+
+    #[test]
+    fn healing_is_idempotent_for_every_prefix_of_mixed_markdown() {
+        for document in [
+            "**bold *italic `code` [link](https://example.com) ![img](https://example.com/a.png)\n",
+            "> quote\n\n```rust\nfn main() {}\n```\n",
+            "1. item\n2. item\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+            "中文**注意：**中文 ~~删除~~ $x$ $$y$$\n",
+            "setext\n---\n\n<h1>raw</h1>\n\n20~25 and - > 25\n",
+        ] {
+            for (index, _) in document.char_indices() {
+                let prefix = &document[..index];
+                let once = healed(prefix);
+                assert_eq!(healed(&once), once, "not idempotent for {prefix:?}");
+            }
         }
     }
 

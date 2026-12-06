@@ -235,12 +235,64 @@ fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
 }
 
 fn style_content_is_safe(content: &str) -> bool {
-    let lower = content.to_ascii_lowercase();
+    let lower = decode_css_escapes(content).to_ascii_lowercase();
     !lower.contains("@import")
         && !lower.contains("http://")
         && !lower.contains("https://")
         && !lower.contains("//")
         && !has_external_url(&lower)
+}
+
+/// Decodes the CSS escape forms that can hide `url(` / a scheme from the
+/// substring checks above. The decoded text is only used for validation; the
+/// original CSS is preserved in the output.
+fn decode_css_escapes(content: &str) -> String {
+    let mut output = String::with_capacity(content.len());
+    let mut chars = content.char_indices().peekable();
+    while let Some((_, character)) = chars.next() {
+        if character != '\\' {
+            output.push(character);
+            continue;
+        }
+        let Some((_, next)) = chars.next() else {
+            output.push('\\');
+            break;
+        };
+        if next == '\n' || next == '\r' {
+            if next == '\r'
+                && let Some((_, '\n')) = chars.peek().copied()
+            {
+                chars.next();
+            }
+            continue;
+        }
+        if next.is_ascii_hexdigit() {
+            let mut value = next.to_digit(16).unwrap_or(0);
+            let mut digits = 1;
+            while digits < 6 {
+                let Some((_, candidate)) = chars.peek().copied() else {
+                    break;
+                };
+                let Some(digit) = candidate.to_digit(16) else {
+                    break;
+                };
+                chars.next();
+                value = value * 16 + digit;
+                digits += 1;
+            }
+            if let Some((_, whitespace)) = chars.peek().copied()
+                && whitespace.is_ascii_whitespace()
+            {
+                chars.next();
+            }
+            if let Some(decoded) = char::from_u32(value) {
+                output.push(decoded);
+            }
+        } else {
+            output.push(next);
+        }
+    }
+    output
 }
 
 fn has_external_url(lower: &str) -> bool {
@@ -343,12 +395,31 @@ fn attribute_is_dangerous(name: &str, value: Option<&str>) -> bool {
     }
     if matches!(name.as_str(), "href" | "xlink:href" | "src") {
         let lower = value.to_ascii_lowercase();
-        if lower.starts_with('#') || lower.starts_with("data:image/") {
+        if lower.starts_with('#') {
             return false;
+        }
+        if lower.starts_with("data:") {
+            return !is_safe_data_image(value);
         }
         return true;
     }
-    has_external_url(&value.to_ascii_lowercase())
+    if name == "style" || value.contains('\\') {
+        has_external_url(&decode_css_escapes(value).to_ascii_lowercase())
+    } else {
+        has_external_url(&value.to_ascii_lowercase())
+    }
+}
+
+fn is_safe_data_image(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("data:") else {
+        return false;
+    };
+    let mime = rest.split([';', ',']).next().unwrap_or_default();
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif"
+    )
 }
 #[cfg(test)]
 mod tests {
@@ -422,5 +493,28 @@ mod tests {
         let clean = sanitize_svg(svg);
         assert!(!clean.contains("evil"));
         assert!(clean.contains("<g/>"));
+    }
+
+    #[test]
+    fn svg_sanitizer_rejects_executable_data_images() {
+        let svg = r#"<svg><image href="data:image/svg+xml;base64,AAAA"/><image href="data:image/png;base64,AAAA"/></svg>"#;
+        let clean = sanitize_svg(svg);
+        assert!(!clean.contains("data:image/svg+xml"));
+        assert!(clean.contains("data:image/png"));
+    }
+
+    #[test]
+    fn svg_sanitizer_decodes_css_escapes_before_url_checks() {
+        let svg = r#"<svg><style>.node{fill:u\72l(\68 ttps\3a\2f\2f evil.example\2f x)}</style><g/></svg>"#;
+        let clean = sanitize_svg(svg);
+        assert!(!clean.contains("evil.example"));
+        assert!(!clean.contains("<style>"));
+    }
+
+    #[test]
+    fn svg_sanitizer_decodes_css_escapes_in_style_attributes() {
+        let svg = r#"<svg><rect style="fill:u\72l(\68 ttps\3a\2f\2f evil.example\2f x)"/></svg>"#;
+        let clean = sanitize_svg(svg);
+        assert!(!clean.contains("evil.example"));
     }
 }

@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
+use std::collections::HashMap;
+
 use gloo_timers::future::TimeoutFuture;
 use wasm_bindgen::{JsCast, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -13,12 +15,12 @@ use web_sys::{Document, Element, Node};
 
 use crate::markdown::{
     diagram, document, icons, math,
-    model::{RenderNode, RenderOptions},
-    segment::BlockSig,
+    model::{self, RenderNode, RenderOptions},
+    segment::{self, Block, BlockSig},
 };
 
 #[cfg(target_arch = "wasm32")]
-use crate::markdown::{model, segment};
+use crate::markdown::segment::BlockKind;
 
 #[derive(Clone, Debug)]
 struct MountedCode {
@@ -38,6 +40,19 @@ struct MountedNode {
 struct MountedBlock {
     sig: BlockSig,
     nodes: Vec<MountedNode>,
+    /// Render tree of a top-level paragraph, used to append text without
+    /// rebuilding the whole paragraph while it streams.
+    paragraph: Option<Vec<RenderNode>>,
+}
+
+fn first_changed(previous: &[BlockSig], current: &[BlockSig], numbers_changed: bool) -> usize {
+    if numbers_changed {
+        // Footnote ids are global state, so every definition/reference block
+        // may need to be rebuilt.
+        0
+    } else {
+        document::diff_prefix(previous, current)
+    }
 }
 
 /// Incremental Markdown renderer attached to a container element.
@@ -46,6 +61,8 @@ pub struct MarkdownRenderer {
     options: RenderOptions,
     container: Option<Element>,
     mounted: Vec<MountedBlock>,
+    footnote_numbers: HashMap<String, usize>,
+    finished: bool,
     #[cfg(not(target_arch = "wasm32"))]
     last: Option<crate::markdown::model::RenderedDocument>,
 }
@@ -63,6 +80,8 @@ impl MarkdownRenderer {
             options: RenderOptions::default(),
             container: None,
             mounted: Vec::new(),
+            footnote_numbers: HashMap::new(),
+            finished: false,
             #[cfg(not(target_arch = "wasm32"))]
             last: None,
         }
@@ -89,7 +108,12 @@ impl MarkdownRenderer {
         container.set_text_content(None);
         self.container = Some(container);
         self.mounted.clear();
-        self.sync(false);
+        self.footnote_numbers.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.last = None;
+        }
+        self.sync(self.finished);
     }
 
     /// Clears the container and detaches from it.
@@ -99,12 +123,23 @@ impl MarkdownRenderer {
         }
         self.container = None;
         self.mounted.clear();
+        self.footnote_numbers.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.last = None;
+        }
     }
 
     /// Clears the buffered text, DOM and mounted blocks.
     pub fn reset(&mut self) {
         self.text.clear();
         self.mounted.clear();
+        self.footnote_numbers.clear();
+        self.finished = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.last = None;
+        }
         if let Some(container) = &self.container {
             container.set_text_content(None);
         }
@@ -114,11 +149,13 @@ impl MarkdownRenderer {
         if delta.is_empty() {
             return;
         }
+        self.finished = false;
         self.text.push_str(delta);
         self.sync(false);
     }
 
     pub fn finish(&mut self) {
+        self.finished = true;
         self.sync(true);
     }
 
@@ -158,9 +195,10 @@ impl MarkdownRenderer {
     fn sync(&mut self, final_: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let rendered = document::render_document(&self.text, final_, &self.options);
-            let _ = final_;
-            self.last = Some(rendered);
+            let held = document::hold_back(&self.text, final_).to_owned();
+            let source = document::heal_source_cow(&held, final_);
+            let blocks = segment::parse(&source, final_);
+            self.apply_host(&blocks);
             return;
         }
         #[cfg(target_arch = "wasm32")]
@@ -174,68 +212,171 @@ impl MarkdownRenderer {
             else {
                 return;
             };
-            let held = document::hold_back(&self.text, final_);
-            let source = document::heal_source(held, final_);
+            let held = document::hold_back(&self.text, final_).to_owned();
+            let source = document::heal_source_cow(&held, final_);
             let blocks = segment::parse(&source, final_);
-            let previous: Vec<BlockSig> = self.mounted.iter().map(|block| block.sig).collect();
-            let current: Vec<BlockSig> = blocks.iter().map(|block| block.sig).collect();
-            let first = document::diff_prefix(&previous, &current);
-            if first == current.len() && self.mounted.len() == current.len() {
+            self.apply_wasm(&blocks, &container, &document);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_host(&mut self, blocks: &[Block<'_>]) {
+        let mut context = model::RenderContext::new(blocks);
+        let numbers_changed = *context.numbers() != self.footnote_numbers;
+        let previous: Vec<BlockSig> = self
+            .last
+            .as_ref()
+            .map(|document| document.blocks.iter().map(|block| block.sig).collect())
+            .unwrap_or_default();
+        let current: Vec<BlockSig> = blocks.iter().map(|block| block.sig).collect();
+        let first = first_changed(&previous, &current, numbers_changed);
+        if first == current.len()
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|document| document.blocks.len() == current.len())
+        {
+            self.footnote_numbers = context.numbers().clone();
+            return;
+        }
+        context.seed_footnote_refs(&blocks[..first.min(blocks.len())]);
+        let last = self.last.get_or_insert_with(Default::default);
+        last.blocks.truncate(first);
+        for block in &blocks[first..] {
+            last.blocks.push(model::RenderedBlock {
+                kind: block.kind,
+                open: block.open,
+                key: block.sig.key(),
+                sig: block.sig,
+                nodes: model::build_block(block, &mut context, &self.options),
+            });
+        }
+        self.footnote_numbers = context.numbers().clone();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn apply_wasm(&mut self, blocks: &[Block<'_>], container: &Element, document: &Document) {
+        let mut context = model::RenderContext::new(blocks);
+        let numbers_changed = *context.numbers() != self.footnote_numbers;
+        let previous: Vec<BlockSig> = self.mounted.iter().map(|block| block.sig).collect();
+        let current: Vec<BlockSig> = blocks.iter().map(|block| block.sig).collect();
+        let first = first_changed(&previous, &current, numbers_changed);
+        if first == current.len() && self.mounted.len() == current.len() {
+            self.footnote_numbers = context.numbers().clone();
+            return;
+        }
+        context.seed_footnote_refs(&blocks[..first.min(blocks.len())]);
+        self.footnote_numbers = context.numbers().clone();
+
+        if first + 1 == blocks.len()
+            && first + 1 == self.mounted.len()
+            && let Some(previous) = self.mounted.get_mut(first)
+        {
+            let nodes = model::build_block(&blocks[first], &mut context, &self.options);
+            if let [
+                RenderNode::CodeBlock {
+                    lang,
+                    code,
+                    closed: false,
+                    ..
+                },
+            ] = nodes.as_slice()
+                && let [mounted] = previous.nodes.as_mut_slice()
+                && let Some(state) = &mut mounted.code
+                && state.open
+                && state.lang == *lang
+                && code.starts_with(&state.code)
+            {
+                let more = &code[state.code.len()..];
+                let _ = state.text.append_data(more);
+                state.code = code.clone();
+                previous.sig = blocks[first].sig;
                 return;
             }
-            let mut context = model::RenderContext::new(&blocks);
-            context.seed_footnote_refs(&blocks[..first.min(blocks.len())]);
-
-            if first + 1 == blocks.len()
-                && first + 1 == self.mounted.len()
-                && let Some(previous) = self.mounted.get_mut(first)
+            if let Some(suffix) = paragraph_append_suffix(previous.paragraph.as_deref(), &nodes)
+                && let [mounted] = previous.nodes.as_slice()
+                && let Some(text) = mounted
+                    .node
+                    .last_child()
+                    .and_then(|node| node.dyn_into::<web_sys::Text>().ok())
             {
-                let nodes = model::build_block(&blocks[first], &mut context, &self.options);
-                if let [
-                    RenderNode::CodeBlock {
-                        lang,
-                        code,
-                        closed: false,
-                        ..
-                    },
-                ] = nodes.as_slice()
-                    && let [mounted] = previous.nodes.as_mut_slice()
-                    && let Some(state) = &mut mounted.code
-                    && state.open
-                    && state.lang == *lang
-                    && code.starts_with(&state.code)
-                {
-                    let more = &code[state.code.len()..];
-                    let _ = state.text.append_data(more);
-                    state.code = code.clone();
-                    previous.sig = blocks[first].sig;
-                    return;
-                }
-            }
-
-            while self.mounted.len() > first {
-                let Some(block) = self.mounted.pop() else {
-                    break;
-                };
-                for mounted in block.nodes {
-                    let _ = container.remove_child(&mounted.node);
-                }
-            }
-
-            for block in &blocks[first..] {
-                let nodes = model::build_block(block, &mut context, &self.options);
-                let mut mounted_nodes = Vec::with_capacity(nodes.len());
-                for node in &nodes {
-                    let mounted = mount_node(&document, node);
-                    let _ = container.append_child(&mounted.node);
-                    mounted_nodes.push(mounted);
-                }
-                self.mounted.push(MountedBlock {
-                    sig: block.sig,
-                    nodes: mounted_nodes,
-                });
+                let _ = text.append_data(&suffix);
+                previous.sig = blocks[first].sig;
+                previous.paragraph = Some(nodes);
+                return;
             }
         }
+
+        while self.mounted.len() > first {
+            let Some(block) = self.mounted.pop() else {
+                break;
+            };
+            for mounted in block.nodes {
+                let _ = container.remove_child(&mounted.node);
+            }
+        }
+
+        for block in &blocks[first..] {
+            let nodes = model::build_block(block, &mut context, &self.options);
+            let paragraph = (block.kind == BlockKind::Paragraph).then(|| nodes.clone());
+            let mut mounted_nodes = Vec::with_capacity(nodes.len());
+            for node in &nodes {
+                let mounted = mount_node(document, node);
+                let _ = container.append_child(&mounted.node);
+                mounted_nodes.push(mounted);
+            }
+            self.mounted.push(MountedBlock {
+                sig: block.sig,
+                nodes: mounted_nodes,
+                paragraph,
+            });
+        }
+    }
+}
+
+/// Returns the newly appended text when two paragraph render trees are
+/// identical except for the final text node. This is the common streaming case
+/// and lets the DOM layer append one `Text` node instead of rebuilding the
+/// paragraph.
+fn paragraph_append_suffix(
+    previous: Option<&[RenderNode]>,
+    current: &[RenderNode],
+) -> Option<String> {
+    let [
+        RenderNode::Element {
+            tag: "p",
+            attrs: previous_attrs,
+            children: previous_children,
+        },
+    ] = previous?
+    else {
+        return None;
+    };
+    let [
+        RenderNode::Element {
+            tag: "p",
+            attrs,
+            children,
+        },
+    ] = current
+    else {
+        return None;
+    };
+    if attrs != previous_attrs || children.len() != previous_children.len() {
+        return None;
+    }
+    let (previous_last, previous_prefix) = previous_children.split_last()?;
+    let (last, prefix) = children.split_last()?;
+    if prefix != previous_prefix {
+        return None;
+    }
+    let (RenderNode::Text(previous_text), RenderNode::Text(text)) = (previous_last, last) else {
+        return None;
+    };
+    if text.len() > previous_text.len() && text.starts_with(previous_text) {
+        Some(text[previous_text.len()..].to_owned())
+    } else {
+        None
     }
 }
 
@@ -637,8 +778,137 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_append_suffix_only_accepts_a_text_tail_extension() {
+        let previous = vec![RenderNode::element_with(
+            "p",
+            Vec::new(),
+            vec![
+                RenderNode::element("strong", vec![RenderNode::Text("a".to_owned())]),
+                RenderNode::Text("hello".to_owned()),
+            ],
+        )];
+        let appended = vec![RenderNode::element_with(
+            "p",
+            Vec::new(),
+            vec![
+                RenderNode::element("strong", vec![RenderNode::Text("a".to_owned())]),
+                RenderNode::Text("hello world".to_owned()),
+            ],
+        )];
+        assert_eq!(
+            paragraph_append_suffix(Some(&previous), &appended).as_deref(),
+            Some(" world")
+        );
+
+        let replaced = vec![RenderNode::element_with(
+            "p",
+            Vec::new(),
+            vec![
+                RenderNode::element("strong", vec![RenderNode::Text("b".to_owned())]),
+                RenderNode::Text("hello world".to_owned()),
+            ],
+        )];
+        assert!(paragraph_append_suffix(Some(&previous), &replaced).is_none());
+        assert!(paragraph_append_suffix(Some(&previous), &previous).is_none());
+    }
+
+    #[test]
     fn renderer_starts_empty() {
         let renderer = MarkdownRenderer::new();
         assert!(renderer.is_empty());
+    }
+
+    fn assert_incremental_matches(text: &str) {
+        let mut renderer = MarkdownRenderer::with_options(RenderOptions { highlight: false });
+        let mut buffer = String::new();
+        for character in text.chars() {
+            buffer.push(character);
+            let mut encoded = [0u8; 4];
+            renderer.push(character.encode_utf8(&mut encoded));
+            let expected =
+                document::render_document(&buffer, false, &RenderOptions { highlight: false });
+            assert_eq!(
+                renderer.last_document(),
+                Some(&expected),
+                "incremental state diverged at prefix {buffer:?}"
+            );
+        }
+        renderer.finish();
+        let expected = document::render_document(text, true, &RenderOptions { highlight: false });
+        assert_eq!(
+            renderer.last_document(),
+            Some(&expected),
+            "final incremental state diverged for {text:?}"
+        );
+    }
+
+    #[test]
+    fn host_incremental_state_matches_stateless_rendering() {
+        for text in [
+            "# Title\n\nA **bold** paragraph with `code`.\n\n- one\n- two\n",
+            "***注意：***中文\n\n[https://example.com](https://other.example)\n",
+            "> [!WARNING]\n> careful\n\n```rust\nfn main() {}\n```\n",
+            "| a | b |\n|---|---|\n| 1 | 2 |\n\nfootnote[^1]\n\n[^1]: note\n",
+            "hello*world and 2**3 and M*A*S*H\n",
+        ] {
+            assert_incremental_matches(text);
+        }
+    }
+
+    #[test]
+    fn host_chunking_does_not_change_the_final_tree() {
+        for text in [
+            "# Title\n\nA **bold** paragraph with `code`.\n\n- one\n- two\n",
+            "***注意：***中文\n\n[https://example.com](https://other.example)\n",
+            "| a | b |\n|---|---|\n| 1 | 2 |\n\nfootnote[^1]\n\n[^1]: note\n",
+        ] {
+            let expected =
+                document::render_document(text, true, &RenderOptions { highlight: false });
+            for chunk_size in [1, 2, 3, 7, 16] {
+                let mut renderer =
+                    MarkdownRenderer::with_options(RenderOptions { highlight: false });
+                let mut buffer = String::new();
+                let mut chunk = String::new();
+                for character in text.chars() {
+                    buffer.push(character);
+                    chunk.push(character);
+                    if buffer.len() % chunk_size == 0 {
+                        renderer.push(&chunk);
+                        chunk.clear();
+                    }
+                }
+                renderer.push(&chunk);
+                renderer.finish();
+                assert_eq!(
+                    renderer.last_document(),
+                    Some(&expected),
+                    "chunk size {chunk_size} diverged for {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn footnote_renumbering_invalidates_earlier_definition_blocks() {
+        let steps = [
+            "[^a]: A\n\n[^b]: B\n\ntext",
+            "[^a]: A\n\n[^b]: B\n\ntext[^b]",
+            "[^a]: A\n\n[^b]: B\n\ntext[^a]",
+            "[^a]: A\n\n[^b]: B\n\ntext[^a] and [^b]",
+        ];
+        let mut renderer = MarkdownRenderer::with_options(RenderOptions { highlight: false });
+        let mut buffer = String::new();
+        for step in steps {
+            let delta = &step[buffer.len()..];
+            buffer.push_str(delta);
+            renderer.push(delta);
+            let expected =
+                document::render_document(&buffer, false, &RenderOptions { highlight: false });
+            assert_eq!(
+                renderer.last_document(),
+                Some(&expected),
+                "footnote definitions kept stale ids for {buffer:?}"
+            );
+        }
     }
 }

@@ -29,13 +29,15 @@ pub fn render(tex: &str, display: bool) -> Option<String> {
         return cached;
     }
     let rendered = render_uncached(tex, display);
-    CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.len() >= CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(key, rendered.clone());
-    });
+    if let Some(html) = &rendered {
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(key, Some(html.clone()));
+        });
+    }
     rendered
 }
 

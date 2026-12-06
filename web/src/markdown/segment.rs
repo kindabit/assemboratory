@@ -59,6 +59,7 @@ impl BlockSig {
 #[derive(Debug)]
 pub struct Block<'a> {
     /// Source range of the top-level block, after healing.
+    #[allow(dead_code)]
     pub range: Range<usize>,
     pub kind: BlockKind,
     pub events: Vec<EventWithRange<'a>>,
@@ -76,6 +77,36 @@ pub fn options() -> Options {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH
         | Options::ENABLE_GFM
+}
+
+/// Returns the kind and source range of the last top-level block without
+/// building block events or signatures. Used by the healing pass so it does not
+/// need a full `parse` before the real parse.
+pub fn last_block(source: &str) -> Option<(BlockKind, Range<usize>)> {
+    let mut depth = 0usize;
+    let mut current: Option<(BlockKind, usize)> = None;
+    let mut last = None;
+    for (event, range) in Parser::new_ext(source, options()).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    current = Some((kind_of(&tag), range.start));
+                }
+                depth += 1;
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0
+                    && let Some((kind, start)) = current.take()
+                {
+                    last = Some((kind, start..range.end));
+                }
+            }
+            Event::Rule if depth == 0 => last = Some((BlockKind::Rule, range)),
+            _ => {}
+        }
+    }
+    last
 }
 
 pub fn parse<'a>(source: &'a str, final_: bool) -> Vec<Block<'a>> {
@@ -610,5 +641,21 @@ mod tests {
         let blocks = parse("one\n\ntwo", false);
         assert!(!blocks[0].open);
         assert!(blocks[1].open);
+    }
+
+    #[test]
+    fn last_block_agrees_with_full_parse() {
+        for source in [
+            "one\n\ntwo\n",
+            "- one\n- two",
+            "> quote\n\n```rust\nfn main",
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+            "***注意：***中文",
+        ] {
+            let blocks = parse(source, false);
+            let last = blocks.last().map(|block| (block.kind, block.range.clone()));
+            let scanned = last_block(source);
+            assert_eq!(scanned, last, "last block mismatch for {source:?}");
+        }
     }
 }

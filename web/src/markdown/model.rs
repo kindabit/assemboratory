@@ -150,6 +150,13 @@ impl RenderContext {
         }
     }
 
+    /// The global label -> number mapping. Incremental rendering must rebuild
+    /// all footnote blocks when this changes, because block-local events do
+    /// not contain their final number.
+    pub fn numbers(&self) -> &HashMap<String, usize> {
+        &self.footnote_numbers
+    }
+
     fn footnote_number(&self, label: &str) -> usize {
         self.footnote_numbers.get(label).copied().unwrap_or(1)
     }
@@ -181,6 +188,7 @@ impl RenderContext {
     }
 }
 
+#[allow(dead_code)]
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub fn build_document(blocks: &[Block<'_>], options: &RenderOptions) -> RenderedDocument {
     let mut context = RenderContext::new(blocks);
@@ -345,6 +353,8 @@ struct Builder<'a> {
     table: Option<TableState>,
     pending_text: String,
     footnotes: Vec<usize>,
+    link_depth: usize,
+    image_depth: usize,
 }
 
 #[derive(Default)]
@@ -364,6 +374,8 @@ impl<'a> Builder<'a> {
             table: None,
             pending_text: String::new(),
             footnotes: Vec::new(),
+            link_depth: 0,
+            image_depth: 0,
         }
     }
 
@@ -506,7 +518,8 @@ impl<'a> Builder<'a> {
     }
 
     fn inline_text(&mut self, text: &str) {
-        for piece in cjk::enrich(text) {
+        let allow_links = self.link_depth == 0 && self.image_depth == 0;
+        for piece in cjk::enrich_with_links(text, allow_links) {
             self.append(piece_to_node(piece));
         }
     }
@@ -630,6 +643,7 @@ impl<'a> Builder<'a> {
             Tag::Link {
                 dest_url, title, ..
             } => {
+                self.link_depth += 1;
                 if dest_url.as_ref() == sanitize::INCOMPLETE_LINK {
                     self.push_element("span", vec![("class", "incomplete-link".to_owned())]);
                 } else if let Some(href) = sanitize::safe_link_url(dest_url) {
@@ -649,6 +663,7 @@ impl<'a> Builder<'a> {
             Tag::Image {
                 dest_url, title, ..
             } => {
+                self.image_depth += 1;
                 let incomplete = dest_url.as_ref() == sanitize::INCOMPLETE_LINK
                     || dest_url.as_ref() == sanitize::INCOMPLETE_IMAGE;
                 self.push(Frame::Image {
@@ -697,6 +712,14 @@ impl<'a> Builder<'a> {
                     table.in_head = false;
                 }
                 self.pop_into_parent();
+                self.pop_into_parent();
+            }
+            TagEnd::Link => {
+                self.link_depth = self.link_depth.saturating_sub(1);
+                self.pop_into_parent();
+            }
+            TagEnd::Image => {
+                self.image_depth = self.image_depth.saturating_sub(1);
                 self.pop_into_parent();
             }
             _ => self.pop_into_parent(),
@@ -829,5 +852,42 @@ mod tests {
             finished.blocks[0].nodes[0],
             RenderNode::Diagram { .. }
         ));
+    }
+
+    fn has_nested_anchor(node: &RenderNode) -> bool {
+        match node {
+            RenderNode::Element {
+                tag: "a", children, ..
+            } => children.iter().any(|child| {
+                matches!(child, RenderNode::Element { tag: "a", .. }) || has_nested_anchor(child)
+            }),
+            RenderNode::Element { children, .. } => children.iter().any(has_nested_anchor),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn autolinks_and_url_labels_do_not_nest_anchors() {
+        for source in [
+            "<https://example.com>",
+            "[https://example.com](https://other.example)",
+            "[**https://example.com**](https://other.example)",
+        ] {
+            let document = render(source, true);
+            for block in &document.blocks {
+                for node in &block.nodes {
+                    assert!(!has_nested_anchor(node), "nested anchor for {source:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn triple_cjk_emphasis_renders_nested_elements() {
+        let document = render("***注意：***中文", true);
+        let debug = format!("{:?}", document);
+        assert!(debug.contains("tag: \"strong\""));
+        assert!(debug.contains("tag: \"em\""));
+        assert!(!document.plain_text().contains("***"));
     }
 }

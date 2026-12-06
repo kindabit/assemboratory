@@ -13,6 +13,7 @@ use syntect::{
 };
 
 const CACHE_LIMIT: usize = 32;
+const MAX_HIGHLIGHT_BYTES: usize = 4 * 1024;
 
 thread_local! {
     static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());
@@ -82,6 +83,11 @@ fn cache_key(language: &str, code: &str) -> u64 {
 /// Returns highlighted inner HTML (without the outer `<pre>`), or `None` when
 /// the language is unknown or highlighting fails.
 pub fn highlight(language: &str, code: &str) -> Option<String> {
+    if code.len() > MAX_HIGHLIGHT_BYTES {
+        // Highlighting a large block synchronously would block the frame for
+        // hundreds of milliseconds. Plain text is preferable to a frozen UI.
+        return None;
+    }
     HIGHLIGHTER.with(|highlighter| highlighter.borrow_mut().highlight(language, code))
 }
 
@@ -100,5 +106,11 @@ mod tests {
     #[test]
     fn unknown_language_falls_back_to_plain_text() {
         assert!(highlight("not-a-language", "hello").is_none());
+    }
+
+    #[test]
+    fn very_large_blocks_skip_highlighting() {
+        let code = "x".repeat(MAX_HIGHLIGHT_BYTES + 1);
+        assert!(highlight("rust", &code).is_none());
     }
 }
