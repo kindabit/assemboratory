@@ -663,4 +663,23 @@ mod tests {
             assert_eq!(scanned, last, "last block mismatch for {source:?}");
         }
     }
+
+    #[test]
+    fn code_fence_closure_matrix() {
+        for (source, expected) in [
+            ("```rust\nfn main\n```\n", true),
+            ("```rust\nfn main", false),
+            ("~~~\ncode\n~~~\n", true),
+            ("~~~~\ncode\n~~~\n", false),
+            ("```\ncode\n````\n", true),
+            ("    indented code\n", true),
+        ] {
+            let blocks = parse(source, false);
+            let code = blocks
+                .iter()
+                .find(|block| block.kind == BlockKind::Code)
+                .unwrap_or_else(|| panic!("no code block in {source:?}"));
+            assert_eq!(code.fence_closed, expected, "fence state for {source:?}");
+        }
+    }
 }

@@ -67,6 +67,8 @@ pub struct MarkdownRenderer {
     finished: bool,
     #[cfg(not(target_arch = "wasm32"))]
     last: Option<crate::markdown::model::RenderedDocument>,
+    #[cfg(not(target_arch = "wasm32"))]
+    last_rebuilt_blocks: usize,
 }
 
 impl Default for MarkdownRenderer {
@@ -86,6 +88,8 @@ impl MarkdownRenderer {
             finished: false,
             #[cfg(not(target_arch = "wasm32"))]
             last: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            last_rebuilt_blocks: 0,
         }
     }
 
@@ -114,6 +118,7 @@ impl MarkdownRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.last = None;
+            self.last_rebuilt_blocks = 0;
         }
         self.sync(self.finished);
     }
@@ -129,6 +134,7 @@ impl MarkdownRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.last = None;
+            self.last_rebuilt_blocks = 0;
         }
     }
 
@@ -141,6 +147,7 @@ impl MarkdownRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.last = None;
+            self.last_rebuilt_blocks = 0;
         }
         if let Some(container) = &self.container {
             container.set_text_content(None);
@@ -177,6 +184,12 @@ impl MarkdownRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn last_document(&self) -> Option<&crate::markdown::model::RenderedDocument> {
         self.last.as_ref()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(dead_code)]
+    pub fn last_rebuilt_blocks(&self) -> usize {
+        self.last_rebuilt_blocks
     }
 
     #[allow(dead_code)]
@@ -241,9 +254,11 @@ impl MarkdownRenderer {
                 .as_ref()
                 .is_some_and(|document| document.blocks.len() == current.len())
         {
+            self.last_rebuilt_blocks = 0;
             self.footnote_numbers = context.numbers().clone();
             return;
         }
+        self.last_rebuilt_blocks = blocks.len().saturating_sub(first);
         context.seed_footnote_refs(&blocks[..first.min(blocks.len())]);
         let last = self.last.get_or_insert_with(Default::default);
         last.blocks.truncate(first);
@@ -729,9 +744,11 @@ fn open_diagram_preview(element: &Element, source: &str) {
 }
 
 fn svg_natural_width(svg: &Element) -> f64 {
-    let Some(view_box) = svg.get_attribute("viewBox") else {
-        return 0.0;
-    };
+    svg.get_attribute("viewBox")
+        .map_or(0.0, |view_box| parse_view_box_width(&view_box))
+}
+
+fn parse_view_box_width(view_box: &str) -> f64 {
     let values = view_box
         .split(|character: char| character.is_ascii_whitespace() || character == ',')
         .filter(|part| !part.is_empty())
@@ -881,6 +898,24 @@ mod tests {
     }
 
     #[test]
+    fn view_box_width_parser_handles_units_separators_and_invalid_values() {
+        for (value, expected) in [
+            ("0 0 800 600", 800.0),
+            ("0,0,640,480", 640.0),
+            (" 0 0 1024 768 ", 1024.0),
+            ("0 0 1e3 10", 1000.0),
+            ("0 0 -1 10", 0.0),
+            ("0 0 0 10", 0.0),
+            ("0 0 NaN 10", 0.0),
+            ("0 0 1e999 10", 0.0),
+            ("0 0 1 2 3", 0.0),
+            ("", 0.0),
+        ] {
+            assert_eq!(parse_view_box_width(value), expected, "{value:?}");
+        }
+    }
+
+    #[test]
     fn paragraph_append_suffix_only_accepts_a_text_tail_extension() {
         let previous = vec![RenderNode::element_with(
             "p",
@@ -962,12 +997,76 @@ mod tests {
             ],
         )];
         assert!(code_append_suffix(&previous, &changed_prose).is_none());
+
+        let two_blocks = |first: &str, second: &str| {
+            vec![RenderNode::element(
+                "blockquote",
+                vec![
+                    RenderNode::CodeBlock {
+                        lang: "rust".to_owned(),
+                        code: first.to_owned(),
+                        closed: false,
+                        highlighted: None,
+                        key: 1,
+                    },
+                    RenderNode::CodeBlock {
+                        lang: "rust".to_owned(),
+                        code: second.to_owned(),
+                        closed: false,
+                        highlighted: None,
+                        key: 2,
+                    },
+                ],
+            )]
+        };
+        assert!(code_append_suffix(&two_blocks("a", "b"), &two_blocks("a!", "b!")).is_none());
+        let closed = vec![RenderNode::element(
+            "blockquote",
+            vec![
+                RenderNode::element("p", vec![RenderNode::Text("quote".to_owned())]),
+                RenderNode::CodeBlock {
+                    lang: "rust".to_owned(),
+                    code: "fn main() {}".to_owned(),
+                    closed: true,
+                    highlighted: None,
+                    key: 7,
+                },
+            ],
+        )];
+        assert!(code_append_suffix(&previous, &closed).is_none());
     }
 
     #[test]
     fn renderer_starts_empty() {
         let renderer = MarkdownRenderer::new();
         assert!(renderer.is_empty());
+    }
+
+    #[test]
+    fn incremental_rebuild_count_only_covers_the_changed_suffix() {
+        let mut renderer = MarkdownRenderer::with_options(RenderOptions { highlight: false });
+        renderer.push("a\n\nb\n\nc");
+        assert_eq!(renderer.last_rebuilt_blocks(), 3);
+        renderer.push(" grows");
+        assert_eq!(renderer.last_rebuilt_blocks(), 1);
+        renderer.push("!");
+        assert_eq!(renderer.last_rebuilt_blocks(), 1);
+        renderer.reset();
+        assert_eq!(renderer.last_rebuilt_blocks(), 0);
+    }
+
+    #[test]
+    fn finish_keeps_unclosed_markers_literal() {
+        let mut renderer = MarkdownRenderer::with_options(RenderOptions { highlight: false });
+        renderer.push("**partial \"\"");
+        renderer.finish();
+        let text = renderer
+            .last_document()
+            .map(|document| document.plain_text())
+            .unwrap_or_default();
+        assert_eq!(text, "**partial \"\"");
+        renderer.reset();
+        assert!(renderer.last_document().is_none());
     }
 
     fn assert_incremental_matches(text: &str) {
@@ -1062,6 +1161,84 @@ mod tests {
                 renderer.last_document(),
                 Some(&expected),
                 "footnote definitions kept stale ids for {buffer:?}"
+            );
+        }
+    }
+
+    fn next_random(seed: &mut u64) -> usize {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*seed >> 33) as usize
+    }
+
+    #[test]
+    fn random_incremental_prefixes_match_stateless() {
+        const TOKENS: &[&str] = &[
+            "a",
+            "word",
+            " ",
+            "\n",
+            "\n\n",
+            "*",
+            "**",
+            "***",
+            "_",
+            "~~",
+            "`",
+            "``",
+            "```",
+            "[",
+            "]",
+            "(",
+            ")",
+            "!",
+            "https://exa",
+            "$",
+            "$$",
+            "- ",
+            "1. ",
+            "> ",
+            "|",
+            "---",
+            "中文",
+            "注意：",
+            ":rocket:",
+            "<b>",
+            "</b>",
+            "\\",
+            "| a | b |\n|---|---|\n",
+            "[^1]",
+            "[^1]: note\n",
+        ];
+        let mut seed = 0x5eed_1234_9abc_def0;
+        for _case in 0..24 {
+            let mut document = String::new();
+            let tokens = 1 + next_random(&mut seed) % 24;
+            for _ in 0..tokens {
+                document.push_str(TOKENS[next_random(&mut seed) % TOKENS.len()]);
+            }
+            let mut renderer = MarkdownRenderer::with_options(RenderOptions { highlight: false });
+            let mut buffer = String::new();
+            for character in document.chars() {
+                buffer.push(character);
+                let mut encoded = [0u8; 4];
+                renderer.push(character.encode_utf8(&mut encoded));
+                let expected =
+                    document::render_document(&buffer, false, &RenderOptions { highlight: false });
+                assert_eq!(
+                    renderer.last_document(),
+                    Some(&expected),
+                    "random incremental state diverged for {buffer:?}\nfull: {document:?}"
+                );
+            }
+            renderer.finish();
+            let expected =
+                document::render_document(&document, true, &RenderOptions { highlight: false });
+            assert_eq!(
+                renderer.last_document(),
+                Some(&expected),
+                "random final state diverged for {document:?}"
             );
         }
     }

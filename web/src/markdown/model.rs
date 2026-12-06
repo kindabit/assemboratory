@@ -11,7 +11,7 @@ use pulldown_cmark::{Alignment, Event, Tag, TagEnd};
 use crate::markdown::{
     cjk::{self, InlinePiece},
     highlight, sanitize,
-    segment::{code_fence_closed, Block, BlockKind},
+    segment::{Block, BlockKind, code_fence_closed},
 };
 
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -1002,5 +1002,25 @@ mod tests {
                 .is_some(),
             "nested mermaid fence should become a Diagram"
         );
+    }
+
+    #[test]
+    fn nested_code_keys_are_stable_while_the_tail_grows() {
+        let first = "> ```rust\n> fn main";
+        let second = "> ```rust\n> fn main() {}";
+        let key_of = |source: &str| {
+            let blocks = segment::parse(source, false);
+            let document = build_document(&blocks, &RenderOptions { highlight: false });
+            match document.blocks[0]
+                .nodes
+                .iter()
+                .find_map(find_code)
+                .expect("nested code")
+            {
+                RenderNode::CodeBlock { key, .. } => *key,
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(key_of(first), key_of(second));
     }
 }

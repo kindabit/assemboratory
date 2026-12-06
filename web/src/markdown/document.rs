@@ -284,24 +284,67 @@ mod tests {
         assert!(frozen_sig.is_some());
     }
 
+    fn assert_safe_tree(node: &RenderNode) {
+        match node {
+            RenderNode::Element {
+                tag,
+                attrs,
+                children,
+            } => {
+                assert!(
+                    !matches!(*tag, "script" | "iframe" | "object" | "embed"),
+                    "executable element {tag}"
+                );
+                for (name, value) in attrs {
+                    let lower = name.to_ascii_lowercase();
+                    assert!(!lower.starts_with("on"), "event attribute {name}");
+                    match lower.as_str() {
+                        "href" => assert!(
+                            crate::markdown::sanitize::safe_link_url(value).is_some(),
+                            "unsafe href {value:?}"
+                        ),
+                        "src" => assert!(
+                            crate::markdown::sanitize::safe_image_url(value).is_some(),
+                            "unsafe src {value:?}"
+                        ),
+                        _ => {}
+                    }
+                }
+                for child in children {
+                    assert_safe_tree(child);
+                }
+            }
+            RenderNode::Text(_) | RenderNode::CodeBlock { .. } | RenderNode::Math { .. } => {}
+            RenderNode::Diagram { .. } => {}
+            RenderNode::RawHtml(_) => panic!("trusted RawHtml leaked into user markdown"),
+        }
+    }
+
     #[test]
     fn xss_vectors_do_not_produce_executable_nodes() {
         let vectors = [
             "<script>alert(1)</script>\n",
+            "<SCRIPT>alert(1)</SCRIPT>\n",
+            "<svg onload=alert(1)></svg>\n",
+            "<img src=x onerror=alert(1)>\n",
+            "<iframe srcdoc=\"<script>alert(1)</script>\"></iframe>\n",
             "[x](javascript:alert(1))\n",
+            "[x](JaVaScRiPt:alert(1))\n",
+            "[x](vbscript:msgbox(1))\n",
+            "[x](java\nscript:alert(1))\n",
+            "[x](data:text/html,<script>alert(1)</script>)\n",
             "![x](javascript:alert(1))\n",
             "![x](data:text/html,<script>alert(1)</script>)\n",
-            "<img src=x onerror=alert(1)>\n",
-            "[x](vbscript:msgbox(1))\n",
+            "![x](data:image/svg+xml;base64,AAAA)\n",
+            "<a href=\"javascript:alert(1)\">x</a>\n",
         ];
         for vector in vectors {
             let document = render_document(vector, true, &RenderOptions { highlight: false });
-            let debug = format!("{document:?}");
-            assert!(!debug.contains("tag: \"script\""), "{vector}");
-            assert!(!debug.contains("attrs: [(\"onerror\""), "{vector}");
-            assert!(!debug.contains("javascript:"), "{vector}");
-            assert!(!debug.contains("vbscript:"), "{vector}");
-            assert!(!debug.contains("data:text/html"), "{vector}");
+            for block in &document.blocks {
+                for node in &block.nodes {
+                    assert_safe_tree(node);
+                }
+            }
         }
     }
 
@@ -342,6 +385,25 @@ mod tests {
         assert_eq!(hold_back("a | b\n---|---", false), "a | b\n");
         assert_eq!(hold_back("x `a*", false), "x `a*");
         assert_eq!(hold_back("```\n*", false), "```\n*");
+        assert_eq!(hold_back("text\n*", false), "text\n");
+        assert_eq!(hold_back("text\n1)", false), "text\n");
+        assert_eq!(hold_back("x\n| a |\n|---", false), "x\n| a |\n");
+        assert_eq!(hold_back("```\ncode\n```", false), "```\ncode\n");
+    }
+
+    #[test]
+    fn hold_back_only_removes_a_suffix_and_final_keeps_everything() {
+        for document in CORPUS {
+            for (index, _) in document.char_indices() {
+                let prefix = &document[..index];
+                let held = hold_back(prefix, false);
+                assert!(
+                    prefix.starts_with(held),
+                    "hold_back is not a prefix for {prefix:?}: {held:?}"
+                );
+                assert_eq!(hold_back(prefix, true), prefix);
+            }
+        }
     }
 
     #[test]

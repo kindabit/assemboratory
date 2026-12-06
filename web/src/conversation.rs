@@ -44,6 +44,16 @@ thread_local! {
     static FRAME_SCHEDULER: RefCell<FrameScheduler> = RefCell::new(FrameScheduler::default());
 }
 
+fn adjusted_frame_interval(current: f64, elapsed: f64) -> f64 {
+    if elapsed > 12.0 {
+        (current + 4.0).min(100.0)
+    } else if elapsed < 6.0 {
+        (current - 2.0).max(FRAME_INTERVAL_MS)
+    } else {
+        current
+    }
+}
+
 fn request_scheduler_frame() {
     request_animation_frame(|timestamp| {
         let jobs = FRAME_SCHEDULER.with(|scheduler| {
@@ -67,11 +77,7 @@ fn request_scheduler_frame() {
         let elapsed = js_sys::Date::now() - started;
         FRAME_SCHEDULER.with(|scheduler| {
             let mut scheduler = scheduler.borrow_mut();
-            if elapsed > 12.0 {
-                scheduler.interval_ms = (scheduler.interval_ms + 4.0).min(100.0);
-            } else if elapsed < 6.0 {
-                scheduler.interval_ms = (scheduler.interval_ms - 2.0).max(FRAME_INTERVAL_MS);
-            }
+            scheduler.interval_ms = adjusted_frame_interval(scheduler.interval_ms, elapsed);
         });
     });
 }
@@ -555,6 +561,16 @@ mod tests {
     #[test]
     fn scheduler_interval_is_thirty_fps() {
         assert!((FRAME_INTERVAL_MS - 33.333).abs() < 0.01);
+    }
+
+    #[test]
+    fn scheduler_interval_adapts_with_hysteresis_and_bounds() {
+        assert_eq!(adjusted_frame_interval(20.0, 13.0), 24.0);
+        assert_eq!(adjusted_frame_interval(98.0, 20.0), 100.0);
+        assert_eq!(adjusted_frame_interval(40.0, 5.0), 38.0);
+        assert_eq!(adjusted_frame_interval(34.0, 1.0), FRAME_INTERVAL_MS);
+        assert_eq!(adjusted_frame_interval(20.0, 12.0), 20.0);
+        assert_eq!(adjusted_frame_interval(20.0, 6.0), 20.0);
     }
 
     #[test]

@@ -517,4 +517,16 @@ mod tests {
         let clean = sanitize_svg(svg);
         assert!(!clean.contains("evil.example"));
     }
+
+    #[test]
+    fn svg_sanitizer_rejects_escaped_imports_and_foreign_nested_active_content() {
+        let svg = r#"<svg><style>@im\70ort url(https://evil.example/x.css);</style><foreignObject><iframe src="javascript:x"></iframe><script>alert(1)</script><rect onload="x" style="fill:url(#safe)"/></foreignObject><use xlink:href="javascript:x"/></svg>"#;
+        let clean = sanitize_svg(svg);
+        assert!(!clean.contains("evil.example"));
+        assert!(!clean.contains("<iframe"));
+        assert!(!clean.contains("<script"));
+        assert!(!clean.contains("onload"));
+        assert!(!clean.contains("javascript:"));
+        assert!(clean.contains("fill:url(#safe)"));
+    }
 }

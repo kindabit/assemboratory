@@ -38,16 +38,69 @@ pub fn heal(text: &str, final_: bool) -> String {
     if final_ || text.is_empty() {
         return text.to_owned();
     }
+    if has_placeholder(text) {
+        // Placeholders only occur in already-healed output. Healing them again
+        // can wrap them in another placeholder or add a second math closer, so
+        // they are a fixed point of this function.
+        return text.to_owned();
+    }
+    let open_code = has_open_code(text);
+    // Most text reaches a fixed point in one pass. Code spans and `$$` math
+    // interact badly inside remend, so verify those cases by iterating until
+    // the output stops changing.
+    if !open_code && !text.contains("$$") {
+        return heal_once(text, false);
+    }
+    let mut current = text.to_owned();
+    let mut current_open_code = open_code;
+    for _ in 0..4 {
+        if has_placeholder(&current) {
+            return current;
+        }
+        let next = heal_once(&current, current_open_code);
+        if next == current {
+            return current;
+        }
+        current = next;
+        current_open_code = has_open_code(&current);
+    }
+    // Do not return a half-stable value: re-running heal on the original input
+    // follows this same branch and returns the original again.
+    text.to_owned()
+}
+
+fn has_placeholder(text: &str) -> bool {
+    text.contains(sanitize::INCOMPLETE_LINK) || text.contains(sanitize::INCOMPLETE_IMAGE)
+}
+
+fn heal_once(text: &str, open_code: bool) -> String {
+    if has_placeholder(text) {
+        return text.to_owned();
+    }
     let options = RemendOptions {
         bold: false,
         bold_italic: false,
         italic: false,
         strikethrough: false,
         inline_katex: false,
+        // Remend's non-code handlers do not consistently mask an open code
+        // span. While code is open, only let the pipeline close it; the other
+        // handlers resume on the next pass.
+        comparison_operators: !open_code,
+        html_tags: !open_code,
+        setext_headings: !open_code,
+        single_tilde: !open_code,
+        katex: !open_code,
+        images: true,
+        links: true,
         link_mode: LinkMode::Protocol,
         ..RemendOptions::default()
     };
-    let completed = complete_incomplete_images(text);
+    let completed = if open_code {
+        text.to_owned()
+    } else {
+        complete_incomplete_images(text)
+    };
     let once = remend::remend_with_options(&completed, &options);
     heal_emphasis(&once)
 }
@@ -1884,6 +1937,10 @@ mod tests {
             "![alt](https://exa",
             "$$x^2",
             "a `b",
+            "$$**https://exa|`",
+            "[1. [",
+            "注意：中文)1. [1. [",
+            "注意：中文)1. [1. [^1]`",
         ] {
             let once = healed(input);
             assert_eq!(healed(&once), once, "not idempotent for {input:?}");
@@ -1904,6 +1961,68 @@ mod tests {
                 let once = healed(prefix);
                 assert_eq!(healed(&once), once, "not idempotent for {prefix:?}");
             }
+        }
+    }
+
+    fn next_random(seed: &mut u64) -> usize {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*seed >> 33) as usize
+    }
+
+    #[test]
+    fn healing_is_idempotent_for_random_token_streams() {
+        const TOKENS: &[&str] = &[
+            "a",
+            "word",
+            " ",
+            "\n",
+            "\n\n",
+            "*",
+            "**",
+            "***",
+            "_",
+            "~~",
+            "`",
+            "``",
+            "```",
+            "[",
+            "]",
+            "(",
+            ")",
+            "!",
+            "https://exa",
+            "$",
+            "$$",
+            "- ",
+            "1. ",
+            "> ",
+            "|",
+            "---",
+            "中文",
+            "注意：",
+            ":rocket:",
+            "<b>",
+            "</b>",
+            "\\",
+            "| a | b |\n|---|---|\n",
+            "[^1]",
+            "[^1]: note\n",
+        ];
+        let mut seed = 0x5eed_1234_9abc_def0;
+        for _case in 0..24 {
+            let mut document = String::new();
+            let tokens = 1 + next_random(&mut seed) % 24;
+            for _ in 0..tokens {
+                document.push_str(TOKENS[next_random(&mut seed) % TOKENS.len()]);
+            }
+            let once = healed(&document);
+            assert_eq!(
+                healed(&once),
+                once,
+                "not idempotent for random document {document:?}"
+            );
         }
     }
 
