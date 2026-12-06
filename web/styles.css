@@ -305,6 +305,20 @@ kbd { padding: 3px 6px; border: 1px solid #d8dad0; border-bottom-width: 2px; bor
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 23px; }
 .dialog-actions.split { justify-content: space-between; }
 .dialog:has(.attachment-preview-content) { width: min(900px, 100%); }
+.dialog:has(.diagram-preview) { width: min(1800px, 100%); max-height: calc(100dvh - 24px); }
+.modal-layer:has(.diagram-preview) { padding: 12px; }
+.dialog:has(.diagram-preview) .dialog-body { padding: 16px; }
+.diagram-toolbar { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; color: #73786d; font-size: 12px; }
+.diagram-toolbar button { min-width: 42px; padding: 3px 9px; border: 1px solid #dedfd7; border-radius: 6px; background: #fdfdf9; color: #5d6257; font-size: 12px; line-height: 1.5; }
+.diagram-toolbar button:hover { border-color: #d9aa95; color: #7f412b; }
+.diagram-toolbar button.active { border-color: #d9aa95; background: #f7e8e0; color: #7f412b; }
+.diagram-zoom-separator { width: 1px; height: 16px; margin: 0 3px; background: #e4e5dc; }
+.diagram-zoom-value { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+.diagram-preview { overflow: auto; scrollbar-width: thin; }
+.markdown-body.diagram-preview .diagram { margin: 0; overflow: visible; }
+.diagram-source { margin-top: 14px; color: #73786d; font-size: 12px; }
+.diagram-source summary { cursor: pointer; user-select: none; }
+.diagram-source pre { max-height: 30vh; overflow: auto; margin: 8px 0 0; padding: 10px 12px; border: 1px solid #e4e5dc; border-radius: 6px; background: #f6f6f1; font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre; }
 .preview-file-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
 .preview-file-meta strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #4b5246; font-size: 14px; }
 .preview-file-meta span { flex: 0 0 auto; color: #92978b; font-size: 11px; }

@@ -239,6 +239,12 @@
   background: #fdfdfa;
   scrollbar-width: thin;
 }
+.markdown-body .diagram-ready {
+  cursor: zoom-in;
+}
+.markdown-body .diagram-ready:hover {
+  border-color: #d9aa95;
+}
 .markdown-body .diagram svg {
   display: block;
   width: auto;
@@ -252,6 +258,16 @@
   stroke-width: initial;
   stroke-linecap: initial;
   stroke-linejoin: initial;
+}
+.markdown-body.diagram-preview:not(.diagram-fit) .diagram svg {
+  width: var(--diagram-width, auto) !important;
+  max-width: none !important;
+  height: auto;
+}
+.markdown-body.diagram-preview.diagram-fit .diagram svg {
+  width: 100% !important;
+  max-width: 100% !important;
+  height: auto;
 }
 .markdown-body .diagram-loading {
   padding: 18px 10px;

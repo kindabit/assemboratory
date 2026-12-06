@@ -6,7 +6,8 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -20,6 +21,21 @@ static RENDER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static INITIALIZED: Cell<bool> = const { Cell::new(false) };
+    static PREVIEW_HANDLER: RefCell<Option<Rc<dyn Fn(String, String, f64)>>> = const { RefCell::new(None) };
+}
+
+/// Registers how a rendered diagram should be shown in the app's preview
+/// dialog. The arguments are the sanitized SVG markup, the original Mermaid
+/// source and the natural width from the SVG `viewBox` (zero when unknown).
+pub fn set_preview_handler(handler: Rc<dyn Fn(String, String, f64)>) {
+    PREVIEW_HANDLER.with(|slot| *slot.borrow_mut() = Some(handler));
+}
+
+pub(crate) fn request_preview(svg: String, source: String, natural_width: f64) {
+    let handler = PREVIEW_HANDLER.with(|slot| slot.borrow().clone());
+    if let Some(handler) = handler {
+        handler(svg, source, natural_width);
+    }
 }
 
 fn global() -> Option<JsValue> {

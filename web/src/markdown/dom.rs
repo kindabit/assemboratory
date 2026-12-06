@@ -32,6 +32,7 @@ struct MountedNode {
     node: Node,
     code: Option<MountedCode>,
     _listeners: Vec<Closure<dyn FnMut()>>,
+    _key_listeners: Vec<Closure<dyn FnMut(web_sys::KeyboardEvent)>>,
 }
 
 struct MountedBlock {
@@ -257,12 +258,14 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
                 node: element.into(),
                 code: None,
                 _listeners: Vec::new(),
+                _key_listeners: Vec::new(),
             }
         }
         RenderNode::Text(text) => MountedNode {
             node: document.create_text_node(text).into(),
             code: None,
             _listeners: Vec::new(),
+            _key_listeners: Vec::new(),
         },
         RenderNode::RawHtml(html) => {
             let element = create_element(document, "div");
@@ -272,6 +275,7 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
                 node: element.into(),
                 code: None,
                 _listeners: Vec::new(),
+                _key_listeners: Vec::new(),
             }
         }
         RenderNode::Math { tex, display } => {
@@ -297,16 +301,23 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
                 node: element.into(),
                 code: None,
                 _listeners: Vec::new(),
+                _key_listeners: Vec::new(),
             }
         }
         RenderNode::Diagram { source, .. } => {
             let element = create_element(document, "div");
             let _ = element.set_attribute("class", "diagram");
+            let _ = element.set_attribute("role", "button");
+            let _ = element.set_attribute("tabindex", "0");
+            let _ = element.set_attribute("aria-haspopup", "dialog");
+            let _ = element.set_attribute("aria-label", "查看图表大图");
+            let _ = element.set_attribute("title", "点击查看大图");
             let loading = create_element(document, "div");
             let _ = loading.set_attribute("class", "diagram-loading");
             loading.set_text_content(Some("正在渲染图表…"));
             let _ = element.append_child(&loading);
             let node: Node = element.clone().into();
+            let (listeners, key_listeners) = attach_diagram_preview(&element, source.clone());
             let connected = node.clone();
             let source = source.clone();
             let document = document.clone();
@@ -314,11 +325,17 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
                 match diagram::render_svg(&source).await {
                     Ok(svg) => {
                         if connected.is_connected() {
+                            let _ = element.set_attribute("class", "diagram diagram-ready");
                             element.set_inner_html(&svg);
                         }
                     }
                     Err(error) => {
                         if connected.is_connected() {
+                            let _ = element.remove_attribute("role");
+                            let _ = element.remove_attribute("tabindex");
+                            let _ = element.remove_attribute("aria-haspopup");
+                            let _ = element.remove_attribute("aria-label");
+                            let _ = element.remove_attribute("title");
                             element.set_inner_html("");
                             let message = create_element(&document, "div");
                             let _ = message.set_attribute("class", "diagram-error");
@@ -338,7 +355,8 @@ fn mount_node(document: &Document, node: &RenderNode) -> MountedNode {
             MountedNode {
                 node,
                 code: None,
-                _listeners: Vec::new(),
+                _listeners: listeners,
+                _key_listeners: key_listeners,
             }
         }
         RenderNode::CodeBlock {
@@ -408,6 +426,76 @@ fn mount_code_block(
         node: wrapper.into(),
         code,
         _listeners: listeners,
+        _key_listeners: Vec::new(),
+    }
+}
+
+fn attach_diagram_preview(
+    element: &Element,
+    source: String,
+) -> (
+    Vec<Closure<dyn FnMut()>>,
+    Vec<Closure<dyn FnMut(web_sys::KeyboardEvent)>>,
+) {
+    let mut listeners = Vec::with_capacity(1);
+    let mut key_listeners = Vec::with_capacity(1);
+
+    let click_element = element.clone();
+    let click_source = source.clone();
+    let click = Closure::<dyn FnMut()>::new(move || {
+        // Selecting text inside a diagram should not open the preview.
+        if has_text_selection() {
+            return;
+        }
+        open_diagram_preview(&click_element, &click_source);
+    });
+    let _ = element.add_event_listener_with_callback("click", click.as_ref().unchecked_ref());
+    listeners.push(click);
+
+    let key_element = element.clone();
+    let key =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            if matches!(event.key().as_str(), "Enter" | " ") {
+                event.prevent_default();
+                open_diagram_preview(&key_element, &source);
+            }
+        });
+    let _ = element.add_event_listener_with_callback("keydown", key.as_ref().unchecked_ref());
+    key_listeners.push(key);
+
+    (listeners, key_listeners)
+}
+
+fn has_text_selection() -> bool {
+    web_sys::window()
+        .and_then(|window| window.get_selection().ok().flatten())
+        .is_some_and(|selection| !selection.is_collapsed())
+}
+
+fn open_diagram_preview(element: &Element, source: &str) {
+    let Ok(Some(svg)) = element.query_selector("svg") else {
+        return;
+    };
+    let natural_width = svg_natural_width(&svg);
+    let svg = svg.outer_html();
+    if svg.is_empty() {
+        return;
+    }
+    diagram::request_preview(svg, source.to_owned(), natural_width);
+}
+
+fn svg_natural_width(svg: &Element) -> f64 {
+    let Some(view_box) = svg.get_attribute("viewBox") else {
+        return 0.0;
+    };
+    let values = view_box
+        .split(|character: char| character.is_ascii_whitespace() || character == ',')
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<f64>().ok())
+        .collect::<Vec<_>>();
+    match values.as_slice() {
+        [_, _, width, _] if width.is_finite() && *width > 0.0 => *width,
+        _ => 0.0,
     }
 }
 

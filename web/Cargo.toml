@@ -57,6 +57,7 @@ web-sys = { version = "0.3", features = [
     "Request",
     "RequestInit",
     "Response",
+    "Selection",
     "Storage",
     "Text",
     "Url",

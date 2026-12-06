@@ -1,4 +1,4 @@
-use leptos::{prelude::*, task::spawn_local};
+use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
     api,
@@ -20,6 +20,7 @@ pub fn ModalRoot() -> impl IntoView {
             Some(Modal::AgentConfig(agent)) => view! { <AgentConfigDialog agent /> }.into_any(),
             Some(Modal::CacheHeartbeat(agent)) => view! { <CacheHeartbeatDialog agent /> }.into_any(),
             Some(Modal::Preview(preview)) => view! { <super::media::AttachmentPreviewDialog preview /> }.into_any(),
+            Some(Modal::Diagram { svg, source, natural_width }) => view! { <DiagramDialog svg source natural_width /> }.into_any(),
         }}
     }
 }
@@ -46,6 +47,94 @@ pub(super) fn Dialog(
                 <div class="dialog-body">{children()}</div>
             </section>
         </div>
+    }
+}
+
+#[component]
+fn DiagramDialog(svg: String, source: String, natural_width: f64) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let close = move || app.modal.set(None);
+    let has_natural_size = natural_width.is_finite() && natural_width > 0.0;
+    let fit = RwSignal::new(!has_natural_size);
+    let scale = RwSignal::new(1.0_f64);
+    let preview = NodeRef::<html::Div>::new();
+    let locked_height = RwSignal::new(Option::<f64>::None);
+
+    Effect::new(move |_| {
+        if locked_height.get_untracked().is_some() {
+            return;
+        }
+        let Some(node) = preview.get() else {
+            return;
+        };
+        let height = node.offset_height();
+        if height > 0 {
+            locked_height.set(Some(f64::from(height)));
+        }
+    });
+
+    let show_actual = move |_| {
+        fit.set(false);
+        scale.set(1.0);
+    };
+    let show_fit = move |_| {
+        fit.set(true);
+        scale.set(1.0);
+    };
+    let zoom_out = move |_| {
+        fit.set(false);
+        scale.update(|scale| *scale = (*scale - 0.25).max(0.5));
+    };
+    let zoom_in = move |_| {
+        fit.set(false);
+        scale.update(|scale| *scale = (*scale + 0.25).min(3.0));
+    };
+    let is_fit = move || fit.get();
+    let is_actual = move || !fit.get() && (scale.get() - 1.0).abs() < 0.001;
+    let zoom_label = move || {
+        if fit.get() {
+            "自动".to_owned()
+        } else {
+            format!("{:.0}%", scale.get() * 100.0)
+        }
+    };
+    let preview_style = move || {
+        let mut style = String::new();
+        if has_natural_size {
+            style.push_str(&format!(
+                "--diagram-width: {:.2}px;",
+                natural_width * scale.get()
+            ));
+        }
+        if let Some(height) = locked_height.get() {
+            style.push_str(&format!("height: {height:.2}px;"));
+        }
+        style
+    };
+
+    view! {
+        <Dialog title="图表预览" subtitle="点击背景或按 Esc 关闭" on_close=close>
+            <div class="diagram-toolbar" hidden=move || !has_natural_size>
+                <button type="button" title="按原始尺寸显示" class:active=is_actual on:click=show_actual>"实际大小"</button>
+                <button type="button" class:active=is_fit on:click=show_fit>"适应宽度"</button>
+                <span class="diagram-zoom-separator"></span>
+                <button type="button" title="缩小" aria_label="缩小" on:click=zoom_out>"−"</button>
+                <span class="diagram-zoom-value">{zoom_label}</span>
+                <button type="button" title="放大" aria_label="放大" on:click=zoom_in>"+"</button>
+            </div>
+            <div
+                class="markdown-body diagram-preview"
+                class:diagram-fit=move || fit.get()
+                style=preview_style
+                node_ref=preview
+            >
+                <div class="diagram" inner_html=svg></div>
+            </div>
+            <details class="diagram-source">
+                <summary>"Mermaid 源码"</summary>
+                <pre>{source}</pre>
+            </details>
+        </Dialog>
     }
 }
 

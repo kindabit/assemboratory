@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use futures_channel::mpsc;
 use futures_util::StreamExt;
@@ -9,6 +12,7 @@ use serde_json::Value;
 use crate::{
     api::{self, SseConnection, SseItem, drain_receiver},
     components::{agent_panel::AgentPanel, dialogs::ModalRoot},
+    markdown::diagram,
     models::{Agent, AgentPreset, AttachmentPreview, ConnectionStatus, Provider, ServerEvent},
     settings::{self, EditorSettings},
 };
@@ -22,6 +26,11 @@ pub enum Modal {
     AgentConfig(Agent),
     CacheHeartbeat(Agent),
     Preview(AttachmentPreview),
+    Diagram {
+        svg: String,
+        source: String,
+        natural_width: f64,
+    },
 }
 
 #[derive(Clone)]
@@ -106,6 +115,13 @@ impl AppState {
 pub fn App() -> impl IntoView {
     let app = AppState::new();
     provide_context(app);
+    diagram::set_preview_handler(Rc::new(move |svg, source, natural_width| {
+        app.modal.set(Some(Modal::Diagram {
+            svg,
+            source,
+            natural_width,
+        }));
+    }));
     settings::clear_legacy_workspace_storage();
     settings::persist_settings(app.settings);
     start_server_listener(app);
