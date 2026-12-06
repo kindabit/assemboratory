@@ -5,6 +5,7 @@
 
 mod child_agent;
 mod command_child_agent;
+mod edit_line;
 mod glob;
 mod grep;
 mod list_agent_presets;
@@ -556,6 +557,7 @@ pub fn create_tool_store() -> ToolStore {
             read_text::read_text(),
             grep::grep(),
             glob::glob(),
+            edit_line::edit_line(),
             replace::replace(),
             write::write(),
             shell::shell(&shells),
@@ -885,6 +887,7 @@ mod tests {
             "read_text",
             "grep",
             "glob",
+            "edit_line",
             "replace",
             "write",
             "shell",

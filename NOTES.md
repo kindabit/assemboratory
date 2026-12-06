@@ -5,6 +5,7 @@ Code Mode
 增量渲染 markdown
 精修 agent 历史
 检测思维链没有进上下文的情况
+一个辅助模型用于自动化审批
 
 知道当前有哪些异步 shell 的工具
 常驻用户提示词
@@ -29,7 +30,7 @@ modality 可能需要细化到 mime ，不确定不同模型是否接受不同�
 显示 usage ，实时 tps ，显示缓存命中率
 统计数据
 release 模式下对工具调用的 catch_unwind 是否能生效？
-每个 agent 单独的工作目录
+每个 agent 单独的工作目录，在工作目录内的非 shell 调用不用审批，子智能体继承工作目录
 powershell 和 cmd 的中文输出乱码问题
 上下文压缩
 
