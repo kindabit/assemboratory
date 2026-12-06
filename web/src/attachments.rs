@@ -270,6 +270,7 @@ mod tests {
             presets: vec![crate::models::Preset::Off],
             input_modalities,
             output_modalities: vec![Modality::Text],
+            context_limit: 0,
         }
     }
 

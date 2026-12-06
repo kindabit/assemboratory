@@ -1,8 +1,20 @@
 agent 之间的可见性， agent 之间互相发送消息
-WebFetch 、 Grep 、 Glob 、 Edit 、 Write 、 WebSearch 、 Question 、 Skill 、 MCP 、 Automation 、 Todo
+WebFetch 、 Grep 、 Glob 、 Edit 、 Write 、 WebSearch 、 ~~Question~~ 、 Skill 、 MCP 、 Automation 、 Todo
 会话内检索（在做完上下文压缩以后再做）
 Code Mode
 增量渲染 markdown
+精修 agent 历史
+检测思维链没有进上下文的情况
+
+知道当前有哪些异步 shell 的工具
+常驻用户提示词
+用更合理的方式实现 tag
+支持：
+    opencode go （opencode go 的特殊请求头 x-opencode-session）
+    kimi code
+    minimax
+    deepseek
+用 json schema 库去定义参数并对参数进行校验
 
 [-] 异步工具调用，通知机制， Stop 取消机制，如何处理 Pause
 info 日志没有显示在终端内
@@ -14,12 +26,22 @@ modality 可能需要细化到 mime ，不确定不同模型是否接受不同�
 多服务器互联与网络拓扑
 客户端使用证书才能连接服务端
 服务端之间互联也需要证书
-显示 usage ，实时 tps
+显示 usage ，实时 tps ，显示缓存命中率
 统计数据
 release 模式下对工具调用的 catch_unwind 是否能生效？
 每个 agent 单独的工作目录
 powershell 和 cmd 的中文输出乱码问题
 上下文压缩
+
+记录所有 provider 的 usage
+
+采用更优的数据类型来表达一个 token ，一个 token 往往很短，不使用 String 可以避免一次内存分配
+
+数据库内文本压缩（文本应该有极高压缩率）
+
+超时时间应该极长（一小时超长思维链）
+
+网络请求，流式请求的总超时时间
 
 # 待回答问题
 
@@ -50,3 +72,5 @@ Pausing 时重试应不应该进入 Paused 状态？
 不能暂停
 中文提示词
 缓存保活
+自动重试机制孱弱
+多服务器不能互联

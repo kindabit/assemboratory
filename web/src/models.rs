@@ -63,6 +63,9 @@ pub struct Model {
     pub presets: Vec<Preset>,
     pub input_modalities: Vec<Modality>,
     pub output_modalities: Vec<Modality>,
+    /// 模型上下文窗口上限；0 表示元数据未提供。
+    #[serde(default)]
+    pub context_limit: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -548,6 +551,25 @@ mod tests {
                 answers: vec![QuestionAnswer::default()]
             }
         );
+    }
+
+    #[test]
+    fn provider_model_reads_context_limit() {
+        let providers: Vec<Provider> = serde_json::from_value(json!([{
+            "id": "provider-1",
+            "name": "Provider",
+            "models": [{
+                "id": "model-1",
+                "name": "Model",
+                "formats": ["OpenAIChatCompletions"],
+                "presets": ["Medium"],
+                "input_modalities": ["Text"],
+                "output_modalities": ["Text"],
+                "context_limit": 1048576
+            }]
+        }]))
+        .unwrap();
+        assert_eq!(providers[0].models[0].context_limit, 1_048_576);
     }
 
     #[test]

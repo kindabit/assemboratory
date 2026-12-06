@@ -113,6 +113,16 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .panel-title-block > p { margin: 5px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #92958e; font: 11px/1.3 ui-monospace, "Cascadia Code", monospace; }
 .archived-badge { flex: 0 0 auto; padding: 2px 5px; border-radius: 3px; color: #8d765e; background: #efe8dd; font-size: 10px; }
 .panel-actions { display: flex; align-items: center; gap: 4px; margin-left: 8px; }
+.context-usage { position: relative; flex: 0 0 auto; width: 27px; height: 27px; display: grid; place-items: center; }
+.context-usage svg { position: absolute; inset: 0; width: 27px; height: 27px; }
+.context-usage circle { fill: none; stroke-width: 2.2; }
+.context-usage-track { stroke: #e8e7e0; }
+.context-usage-value { stroke: #83947f; stroke-linecap: butt; transition: stroke .2s ease; }
+.context-usage-percent { position: relative; color: #73776d; font: 600 8px/1 ui-monospace, "Cascadia Code", monospace; font-variant-numeric: tabular-nums; letter-spacing: -.2px; }
+.context-usage.is-warning .context-usage-value { stroke: #d19a4e; }
+.context-usage.is-warning .context-usage-percent { color: #a0772f; }
+.context-usage.is-critical .context-usage-value { stroke: #c8584a; }
+.context-usage.is-critical .context-usage-percent { color: #a4473c; }
 .panel-connection { display: grid; place-items: center; width: 25px; height: 28px; }
 .icon-button { width: 32px; height: 32px; display: inline-grid; place-items: center; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #90938c; }
 .icon-button:hover { color: #343730; background: #efefe9; border-color: #e1e1da; }

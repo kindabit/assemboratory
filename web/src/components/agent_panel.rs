@@ -213,6 +213,7 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                     <p>{move || current_agent.get().model_id}</p>
                 </div>
                 <div class="panel-actions">
+                    <ContextUsage agent=current_agent />
                     <span class="panel-connection" title=move || conversation.connection.get().label()>
                         <span class=move || format!("connection-pulse is-{:?}", conversation.connection.get()).to_lowercase()></span>
                     </span>
@@ -498,6 +499,101 @@ fn cache_heartbeat_entry_label(agent: &Agent, now_ms: i64) -> String {
         Some(_) => "保活中",
     };
     format!("缓存保活 · {status}")
+}
+
+const CONTEXT_RING_RADIUS: f64 = 9.0;
+const CONTEXT_RING_CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * CONTEXT_RING_RADIUS;
+
+/// 面板标题栏里的上下文占用环；没有模型上限元数据时不渲染。
+#[component]
+fn ContextUsage(agent: Memo<Agent>) -> impl IntoView {
+    let app = use_context::<AppState>().expect("AppState context");
+    let usage = Memo::new(move |_| {
+        let agent = agent.get();
+        let context_limit = app
+            .providers
+            .with(|providers| {
+                providers
+                    .iter()
+                    .find(|provider| provider.id == agent.provider_id)
+                    .and_then(|provider| {
+                        provider
+                            .models
+                            .iter()
+                            .find(|model| model.id == agent.model_id)
+                    })
+                    .map(|model| model.context_limit)
+            })
+            .filter(|limit| *limit > 0)?;
+        Some((agent.context_size.max(0), context_limit))
+    });
+    let percent = Memo::new(move |_| {
+        usage
+            .get()
+            .map_or(0.0, |(used, limit)| context_usage_percent(used, limit))
+    });
+    let describe = move || {
+        usage
+            .get()
+            .map(|(used, limit)| {
+                format!(
+                    "上下文占用 {}（{used} / {limit} tokens）",
+                    context_percent_label(percent.get())
+                )
+            })
+            .unwrap_or_default()
+    };
+    view! {
+        <span
+            class=move || {
+                let percent = percent.get();
+                if percent >= 90.0 {
+                    "context-usage is-critical"
+                } else if percent >= 70.0 {
+                    "context-usage is-warning"
+                } else {
+                    "context-usage"
+                }
+            }
+            hidden=move || usage.get().is_none()
+            title=describe
+            aria_label=describe
+        >
+            <svg viewBox="0 0 24 24">
+                <circle class="context-usage-track" cx="12" cy="12" r="9" />
+                <circle
+                    class="context-usage-value"
+                    cx="12"
+                    cy="12"
+                    r="9"
+                    transform="rotate(-90 12 12)"
+                    stroke-dasharray=move || context_ring_dasharray(percent.get())
+                />
+            </svg>
+            <span class="context-usage-percent">{move || context_percent_label(percent.get())}</span>
+        </span>
+    }
+}
+
+fn context_usage_percent(used: i64, limit: i32) -> f64 {
+    if limit <= 0 {
+        return 0.0;
+    }
+    used.max(0) as f64 / f64::from(limit) * 100.0
+}
+
+fn context_ring_dasharray(percent: f64) -> String {
+    let filled = percent.clamp(0.0, 100.0) / 100.0 * CONTEXT_RING_CIRCUMFERENCE;
+    format!("{filled:.2} {:.2}", CONTEXT_RING_CIRCUMFERENCE - filled)
+}
+
+fn context_percent_label(percent: f64) -> String {
+    let value = if percent > 0.0 {
+        (percent.floor() as i64).max(1)
+    } else {
+        0
+    };
+    format!("{value}%")
 }
 
 #[derive(Clone)]
@@ -971,7 +1067,10 @@ fn format_time(timestamp: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::has_child_agents;
+    use super::{
+        CONTEXT_RING_CIRCUMFERENCE, context_percent_label, context_ring_dasharray,
+        context_usage_percent, has_child_agents,
+    };
     use crate::models::{ActorState, Agent, Format, NetworkParameter, Preset};
 
     fn agent(id: &str, parent_id: Option<&str>, archived: bool) -> Agent {
@@ -999,6 +1098,29 @@ mod tests {
             error: None,
             created_at: 0,
         }
+    }
+
+    #[test]
+    fn context_usage_ring_tracks_ratio_and_clamps() {
+        assert_eq!(context_usage_percent(0, 1000), 0.0);
+        assert_eq!(context_usage_percent(500, 1000), 50.0);
+        assert_eq!(context_usage_percent(1500, 1000), 150.0);
+        assert_eq!(context_usage_percent(10, 0), 0.0);
+
+        assert_eq!(
+            context_ring_dasharray(0.0),
+            format!("0.00 {:.2}", CONTEXT_RING_CIRCUMFERENCE)
+        );
+        assert_eq!(
+            context_ring_dasharray(100.0),
+            format!("{:.2} 0.00", CONTEXT_RING_CIRCUMFERENCE)
+        );
+        assert_eq!(context_ring_dasharray(150.0), context_ring_dasharray(100.0));
+
+        assert_eq!(context_percent_label(0.0), "0%");
+        assert_eq!(context_percent_label(0.2), "1%");
+        assert_eq!(context_percent_label(42.9), "42%");
+        assert_eq!(context_percent_label(150.0), "150%");
     }
 
     #[test]

@@ -132,6 +132,7 @@ pub struct Model {
     presets: Vec<Preset>,
     input_modalities: Vec<Modality>,
     output_modalities: Vec<Modality>,
+    context_limit: i32,
     manufacturer_tag: ManufacturerTag,
     model_tag: ModelTag,
 }
@@ -159,6 +160,10 @@ impl Model {
 
     pub fn output_modalities(&self) -> &[Modality] {
         &self.output_modalities
+    }
+
+    pub fn context_limit(&self) -> i32 {
+        self.context_limit
     }
 
     pub fn manufacturer_tag(&self) -> ManufacturerTag {
