@@ -572,7 +572,7 @@ mod tests {
             preflight_error_text(&PreflightError::ResultVariantMismatch {
                 name: "question".to_owned()
             }),
-            "工具不接受该交互结果"
+            "工具不接受该交互结果（这不是你的问题，这是你所在的运行环境的内部错误）"
         );
         assert_eq!(
             preflight_error_text(&PreflightError::Tool {

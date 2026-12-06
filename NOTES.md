@@ -1,5 +1,5 @@
 agent 之间的可见性， agent 之间互相发送消息
-WebFetch 、 Grep 、 Glob 、 Edit 、 Write 、 WebSearch 、 ~~Question~~ 、 Skill 、 MCP 、 Automation 、 Todo
+WebFetch 、 ~~Grep~~ 、 ~~Glob~~ 、 ~~Replace~~ 、 ~~Write~~ 、 WebSearch 、 ~~Question~~ 、 Skill 、 MCP 、 Automation 、 Todo
 会话内检索（在做完上下文压缩以后再做）
 Code Mode
 增量渲染 markdown

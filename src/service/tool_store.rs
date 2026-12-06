@@ -5,13 +5,18 @@
 
 mod child_agent;
 mod command_child_agent;
+mod glob;
+mod grep;
 mod list_agent_presets;
 mod list_closed_neighbourhood;
 mod question;
 mod read_media;
 mod read_text;
+mod replace;
+mod search;
 mod shell;
 mod spawn_child_agent;
+mod write;
 
 use std::{
     collections::HashMap,
@@ -549,6 +554,10 @@ pub fn create_tool_store() -> ToolStore {
             command_child_agent::command_child_agent(),
             read_media::read_media(),
             read_text::read_text(),
+            grep::grep(),
+            glob::glob(),
+            replace::replace(),
+            write::write(),
             shell::shell(&shells),
             question::question(),
         ],
@@ -874,6 +883,10 @@ mod tests {
             "command_child_agent",
             "read_media",
             "read_text",
+            "grep",
+            "glob",
+            "replace",
+            "write",
             "shell",
             "question",
         ] {
