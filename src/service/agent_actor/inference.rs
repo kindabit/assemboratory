@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
@@ -12,7 +14,10 @@ use crate::{
         server_event_hub::ServerEvent,
     },
     system::{System, SystemLockRequest},
-    types::{AbstractMessage, AbstractMessageType, ModelResponse, ModelResponseFinishReason},
+    types::{
+        AbstractMessage, AbstractMessageType, ModelResponse, ModelResponseFinishReason,
+        ModelResponseUsage,
+    },
 };
 
 use super::{
@@ -177,6 +182,38 @@ impl RetryTracker {
         *retries = retries.saturating_add(1);
         Some(*retries)
     }
+}
+
+/// 极短的流式请求会让除法结果失去意义；至少按 1 毫秒计。
+const MIN_TPS_ELAPSED: Duration = Duration::from_millis(1);
+
+fn average_tps(completion_tokens: i32, elapsed: Duration) -> i32 {
+    if completion_tokens <= 0 {
+        return 0;
+    }
+    let seconds = elapsed.max(MIN_TPS_ELAPSED).as_secs_f64();
+    let tps = f64::from(completion_tokens) / seconds;
+    if !tps.is_finite() {
+        return 0;
+    }
+    // 只要有输出 token，就至少记为 1 tokens/s，避免 UI 把极慢的生成误判为“没有数据”。
+    tps.round().clamp(1.0, f64::from(i32::MAX)) as i32
+}
+
+fn cache_hit_rate(usage: &ModelResponseUsage) -> f32 {
+    if usage.prompt_tokens <= 0 {
+        return 0.0;
+    }
+    let hit_tokens = usage
+        .cache_hit_tokens
+        .or_else(|| {
+            usage
+                .cache_miss_tokens
+                .map(|miss| usage.prompt_tokens.saturating_sub(miss))
+        })
+        .unwrap_or(0)
+        .clamp(0, usage.prompt_tokens);
+    hit_tokens as f32 / usage.prompt_tokens as f32
 }
 
 pub(super) async fn load_inference_input(
@@ -431,6 +468,7 @@ pub(super) async fn drive_inference_request(
     mut actor_state: AgentActorState,
     request: provider::StreamRequest,
 ) -> Result<Result<AgentActorState, InferenceFailure>, ActorFatalError> {
+    let started_at = Instant::now();
     let mut request = request;
     loop {
         tokio::select! {
@@ -483,6 +521,8 @@ pub(super) async fn drive_inference_request(
     if let Some(error) = retryable_finish_reason_error(&response.finish_reason) {
         return finish_inference_with_error(system, agent_id, error, actor_state).await;
     }
+    let latest_tps = average_tps(response.usage.completion_tokens, started_at.elapsed());
+    let latest_cache_hit_rate = cache_hit_rate(&response.usage);
     let context_size =
         i64::from(response.usage.prompt_tokens) + i64::from(response.usage.completion_tokens);
     let output = match validate_model_response(response) {
@@ -497,7 +537,15 @@ pub(super) async fn drive_inference_request(
             .await;
         }
     };
-    persist_model_output(system, agent_id, output, context_size).await?;
+    persist_model_output(
+        system,
+        agent_id,
+        output,
+        context_size,
+        latest_tps,
+        latest_cache_hit_rate,
+    )
+    .await?;
     publish_agent_event(
         system,
         agent_id,
@@ -629,6 +677,8 @@ async fn persist_model_output(
     agent_id: &str,
     output: Vec<AbstractMessage>,
     context_size: i64,
+    latest_tps: i32,
+    latest_cache_hit_rate: f32,
 ) -> Result<(), ActorFatalError> {
     let _locks = system
         .locks()
@@ -703,6 +753,8 @@ async fn persist_model_output(
                 let agent = entity::agent::ActiveModel {
                     id: Set(agent.id),
                     context_size: Set(context_size),
+                    latest_tps: Set(latest_tps),
+                    latest_cache_hit_rate: Set(latest_cache_hit_rate),
                     ..Default::default()
                 }
                 .update(transaction)
@@ -722,4 +774,43 @@ async fn persist_model_output(
         agent: agent.into(),
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{average_tps, cache_hit_rate};
+    use crate::types::ModelResponseUsage;
+
+    fn usage(
+        prompt_tokens: i32,
+        completion_tokens: i32,
+        cache_hit_tokens: Option<i32>,
+        cache_miss_tokens: Option<i32>,
+    ) -> ModelResponseUsage {
+        ModelResponseUsage {
+            prompt_tokens,
+            completion_tokens,
+            cache_hit_tokens,
+            cache_miss_tokens,
+        }
+    }
+
+    #[test]
+    fn average_tps_uses_completion_tokens_and_rounds() {
+        assert_eq!(average_tps(0, std::time::Duration::from_secs(1)), 0);
+        assert_eq!(average_tps(-1, std::time::Duration::from_secs(1)), 0);
+        assert_eq!(average_tps(50, std::time::Duration::from_secs(2)), 25);
+        assert_eq!(average_tps(3, std::time::Duration::from_millis(200)), 15);
+        assert_eq!(average_tps(1, std::time::Duration::from_secs(3)), 1);
+        assert_eq!(average_tps(1, std::time::Duration::ZERO), 1000);
+    }
+
+    #[test]
+    fn cache_hit_rate_is_a_ratio_between_zero_and_one() {
+        assert_eq!(cache_hit_rate(&usage(0, 1, Some(0), None)), 0.0);
+        assert_eq!(cache_hit_rate(&usage(100, 1, Some(80), Some(20))), 0.8);
+        assert_eq!(cache_hit_rate(&usage(100, 1, None, Some(25))), 0.75);
+        assert_eq!(cache_hit_rate(&usage(100, 1, None, None)), 0.0);
+        assert_eq!(cache_hit_rate(&usage(100, 1, Some(120), Some(20))), 1.0);
+    }
 }

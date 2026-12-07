@@ -82,6 +82,8 @@ async fn system_with_agent(agent_id: &str) -> System {
                 server_error_retry: Set(0),
                 malformed_output_retry: Set(0),
                 context_size: Set(0),
+                latest_tps: Set(0),
+                latest_cache_hit_rate: Set(0.0),
                 cache_heartbeat_interval: Set(0),
                 cache_heartbeat_minimal_context: Set(0),
                 last_inference_request_time: Set(None),
@@ -1730,6 +1732,57 @@ async fn retries_each_error_category_and_persists_only_the_successful_attempt() 
     }
     assert_eq!(started, 4);
     assert_eq!(finished, [true, true, true, false]);
+}
+
+#[tokio::test]
+async fn successful_inference_records_tps_and_cache_hit_rate() {
+    let system = system_with_agent("usage-stats").await;
+    let command_queue = actor_command_queue(&system, "usage-stats").await.unwrap();
+    let (agent, messages) = load_inference_input(&system, "usage-stats").await.unwrap();
+    let mut server_events = system.server_event_hub().subscribe();
+
+    let state = run_inference_with_retry(
+        &system,
+        "usage-stats",
+        &command_queue,
+        agent,
+        messages,
+        |_, _| async {
+            Ok(provider::stream_request_with_results_for_test(vec![
+                Ok(ModelResponseDelta::Output(AbstractOutputMessage {
+                    text: "stats".to_owned(),
+                })),
+                Ok(ModelResponseDelta::Usage(ModelResponseUsage {
+                    prompt_tokens: 100,
+                    completion_tokens: 10,
+                    cache_hit_tokens: Some(80),
+                    cache_miss_tokens: Some(20),
+                })),
+                Ok(ModelResponseDelta::Finish(ModelResponseFinishReason::Stop)),
+            ]))
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(state, AgentActorState::Running);
+    let agent = stored_agent(&system, "usage-stats").await;
+    assert_eq!(agent.context_size, 110);
+    assert!(agent.latest_tps > 0);
+    assert_eq!(agent.latest_cache_hit_rate, 0.8);
+
+    let mut latest_update = None;
+    while let Ok(event) = server_events.try_recv() {
+        if let crate::service::server_event_hub::ServerEvent::AgentUpdate { agent } = event
+            && agent.id == "usage-stats"
+        {
+            latest_update = Some(agent);
+        }
+    }
+    let latest_update = latest_update.expect("the persisted usage should be published");
+    assert!(latest_update.latest_tps > 0);
+    assert_eq!(latest_update.latest_cache_hit_rate, 0.8);
 }
 
 #[tokio::test]

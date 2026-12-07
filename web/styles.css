@@ -113,6 +113,11 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .panel-title-block > p { margin: 5px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #92958e; font: 11px/1.3 ui-monospace, "Cascadia Code", monospace; }
 .archived-badge { flex: 0 0 auto; padding: 2px 5px; border-radius: 3px; color: #8d765e; background: #efe8dd; font-size: 10px; }
 .panel-actions { display: flex; align-items: center; gap: 4px; margin-left: 8px; }
+.inference-stats { display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 0 6px 0 2px; color: #73776d; font: 10px/1.15 ui-monospace, "Cascadia Code", "PingFang SC", monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.inference-stat { display: flex; align-items: baseline; gap: 3px; }
+.inference-stat b { min-width: 21px; color: #5d6358; font-weight: 600; text-align: right; }
+.inference-stat small { color: #9b9e94; font-size: 8px; letter-spacing: .2px; }
+.inference-stats.is-live .inference-stat.tps b { color: #b35c38; }
 .context-usage { position: relative; flex: 0 0 auto; width: 27px; height: 27px; display: grid; place-items: center; }
 .context-usage svg { position: absolute; inset: 0; width: 27px; height: 27px; }
 .context-usage circle { fill: none; stroke-width: 2.2; }

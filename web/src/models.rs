@@ -133,6 +133,11 @@ pub struct Agent {
     pub server_error_retry: i64,
     pub malformed_output_retry: i64,
     pub context_size: i64,
+    #[serde(default)]
+    pub latest_tps: i32,
+    /// 最近一次成功请求的缓存命中率，范围 0.0–1.0。
+    #[serde(default)]
+    pub latest_cache_hit_rate: f32,
     pub cache_heartbeat_interval: i64,
     pub cache_heartbeat_minimal_context: i64,
     pub last_inference_request_time: Option<i64>,

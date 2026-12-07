@@ -213,6 +213,7 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                     <p>{move || current_agent.get().model_id}</p>
                 </div>
                 <div class="panel-actions">
+                    <InferenceStats agent=current_agent live_tps=conversation.live_tps />
                     <ContextUsage agent=current_agent />
                     <span class="panel-connection" title=move || conversation.connection.get().label()>
                         <span class=move || format!("connection-pulse is-{:?}", conversation.connection.get()).to_lowercase()></span>
@@ -503,6 +504,79 @@ fn cache_heartbeat_entry_label(agent: &Agent, now_ms: i64) -> String {
 
 const CONTEXT_RING_RADIUS: f64 = 9.0;
 const CONTEXT_RING_CIRCUMFERENCE: f64 = 2.0 * std::f64::consts::PI * CONTEXT_RING_RADIUS;
+
+/// 标题栏里的实时吞吐与最近一次请求的缓存命中率。
+#[component]
+fn InferenceStats(agent: Memo<Agent>, live_tps: RwSignal<Option<f64>>) -> impl IntoView {
+    let tps = Memo::new(move |_| {
+        live_tps.get().or_else(|| {
+            let latest_tps = agent.get().latest_tps;
+            (latest_tps > 0).then_some(f64::from(latest_tps))
+        })
+    });
+    let cache_rate = Memo::new(move |_| {
+        let agent = agent.get();
+        (agent.latest_tps > 0 || agent.latest_cache_hit_rate > 0.0)
+            .then(|| agent.latest_cache_hit_rate.clamp(0.0, 1.0))
+    });
+    let describe = move || {
+        let mut parts = Vec::new();
+        if let Some(tps) = tps.get() {
+            let label = format_tps(tps);
+            if live_tps.get().is_some() {
+                parts.push(format!("实时生成速度约 {label} tokens/秒"));
+            } else {
+                parts.push(format!("最近一次请求平均 {label} tokens/秒"));
+            }
+        }
+        if let Some(rate) = cache_rate.get() {
+            parts.push(format!(
+                "最近一次请求缓存命中率 {}",
+                format_cache_rate(rate)
+            ));
+        }
+        if parts.is_empty() {
+            "等待推理数据".to_owned()
+        } else {
+            parts.join(" · ")
+        }
+    };
+    view! {
+        <div
+            class="inference-stats"
+            class:is-live=move || live_tps.get().is_some()
+            title=describe
+            aria_label=describe
+        >
+            <span class="inference-stat tps">
+                <b>{move || tps.get().map(format_tps).unwrap_or_else(|| "—".to_owned())}</b>
+                <small>"tok/s"</small>
+            </span>
+            <span class="inference-stat cache">
+                <b>{move || cache_rate.get().map(format_cache_rate).unwrap_or_else(|| "—".to_owned())}</b>
+                <small>"缓存"</small>
+            </span>
+        </div>
+    }
+}
+
+fn format_tps(tps: f64) -> String {
+    if !tps.is_finite() || tps < 0.0 {
+        return "—".to_owned();
+    }
+    if tps >= 10.0 {
+        format!("{tps:.0}")
+    } else {
+        format!("{tps:.1}")
+    }
+}
+
+fn format_cache_rate(rate: f32) -> String {
+    if !rate.is_finite() {
+        return "—".to_owned();
+    }
+    format!("{:.0}%", rate.clamp(0.0, 1.0) * 100.0)
+}
 
 /// 面板标题栏里的上下文占用环；没有模型上限元数据时不渲染。
 #[component]
@@ -1069,7 +1143,7 @@ fn format_time(timestamp: i64) -> String {
 mod tests {
     use super::{
         CONTEXT_RING_CIRCUMFERENCE, context_percent_label, context_ring_dasharray,
-        context_usage_percent, has_child_agents,
+        context_usage_percent, format_cache_rate, format_tps, has_child_agents,
     };
     use crate::models::{ActorState, Agent, Format, NetworkParameter, Preset};
 
@@ -1087,6 +1161,8 @@ mod tests {
             server_error_retry: 0,
             malformed_output_retry: 0,
             context_size: 0,
+            latest_tps: 0,
+            latest_cache_hit_rate: 0.0,
             cache_heartbeat_interval: 0,
             cache_heartbeat_minimal_context: 0,
             last_inference_request_time: None,
@@ -1121,6 +1197,16 @@ mod tests {
         assert_eq!(context_percent_label(0.2), "1%");
         assert_eq!(context_percent_label(42.9), "42%");
         assert_eq!(context_percent_label(150.0), "150%");
+    }
+
+    #[test]
+    fn inference_stats_format_compact_values() {
+        assert_eq!(format_tps(42.4), "42");
+        assert_eq!(format_tps(9.86), "9.9");
+        assert_eq!(format_tps(-1.0), "—");
+        assert_eq!(format_cache_rate(0.873), "87%");
+        assert_eq!(format_cache_rate(0.0), "0%");
+        assert_eq!(format_cache_rate(f32::NAN), "—");
     }
 
     #[test]

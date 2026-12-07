@@ -210,6 +210,8 @@ impl System {
                     server_error_retry: Set(preset.server_error_retry),
                     malformed_output_retry: Set(preset.malformed_output_retry),
                     context_size: Set(0),
+                    latest_tps: Set(0),
+                    latest_cache_hit_rate: Set(0.0),
                     cache_heartbeat_interval: Set(preset.cache_heartbeat_interval),
                     cache_heartbeat_minimal_context: Set(preset.cache_heartbeat_minimal_context),
                     last_inference_request_time: Set(None),
@@ -730,6 +732,16 @@ impl System {
                     } else {
                         NotSet
                     },
+                    latest_tps: if cache_namespace_changed {
+                        Set(0)
+                    } else {
+                        NotSet
+                    },
+                    latest_cache_hit_rate: if cache_namespace_changed {
+                        Set(0.0)
+                    } else {
+                        NotSet
+                    },
                     last_inference_request_time: if cache_namespace_changed {
                         Set(None)
                     } else {
@@ -1050,6 +1062,8 @@ mod tests {
                     server_error_retry: Set(0),
                     malformed_output_retry: Set(0),
                     context_size: Set(0),
+                    latest_tps: Set(0),
+                    latest_cache_hit_rate: Set(0.0),
                     cache_heartbeat_interval: Set(0),
                     cache_heartbeat_minimal_context: Set(0),
                     last_inference_request_time: Set(None),

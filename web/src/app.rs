@@ -520,6 +520,8 @@ mod tests {
             server_error_retry: 0,
             malformed_output_retry: 0,
             context_size: 0,
+            latest_tps: 0,
+            latest_cache_hit_rate: 0.0,
             cache_heartbeat_interval: 0,
             cache_heartbeat_minimal_context: 0,
             last_inference_request_time: None,

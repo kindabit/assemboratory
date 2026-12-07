@@ -10,10 +10,12 @@ pub mod agent {
         #[sea_orm(indexed)]
         pub parent_id: Option<String>,
         pub name: String,
+
         pub provider_id: String,
         pub model_id: String,
         pub format: String,
         pub preset: String,
+
         pub network_parameter: Json,
         /// 网络异常时的重试次数， 0 表示不重试，负数表示无限重试
         #[sea_orm(default_value = 0)]
@@ -24,9 +26,17 @@ pub mod agent {
         /// 模型输出异常时的重试次数， 0 表示不重试，负数表示无限重试
         #[sea_orm(default_value = 0)]
         pub malformed_output_retry: i64,
+
         /// 最近一次成功普通推理后的上下文大小估算，0 表示尚无统计。
         #[sea_orm(default_value = 0)]
         pub context_size: i64,
+        /// 最近一次请求的平均生成速度，单位 tokens/秒。
+        #[sea_orm(default_value = 0)]
+        pub latest_tps: i32,
+        /// 最近一次请求的缓存命中率，范围 0.0–1.0。
+        #[sea_orm(default_value = 0)]
+        pub latest_cache_hit_rate: f32,
+
         /// 缓存保活心跳间隔，0 表示不保活，单位为分钟。
         #[sea_orm(default_value = 0)]
         pub cache_heartbeat_interval: i64,
@@ -39,6 +49,7 @@ pub mod agent {
         pub last_cache_heartbeat_time: Option<i64>,
         /// 缓存保活的绝对截止时间，Unix 毫秒。
         pub max_cache_heartbeat_time: Option<i64>,
+
         /// 系统凭据名称，即真实 API Key 的 SHA-256 摘要。
         ///
         /// 同一 Key 的多个 Agent 共享一条系统凭据。

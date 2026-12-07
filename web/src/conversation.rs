@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
     sync::Arc,
 };
@@ -18,8 +18,74 @@ use crate::{
 
 const FRAME_INTERVAL_MS: f64 = 1000.0 / 30.0;
 const HISTORY_PAGE_SIZE: usize = 20;
+const TPS_WINDOW_MS: f64 = 2_000.0;
+const TPS_MIN_SPAN_MS: f64 = 400.0;
 
 type RenderCallback = Rc<dyn Fn()>;
+
+fn now_ms() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|window| window.performance())
+            .map_or_else(js_sys::Date::now, |performance| performance.now())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0.0
+    }
+}
+
+/// 仅根据流式文本估算 token 数；推理结束后以服务端 usage 为准。
+fn estimate_delta_tokens(delta: &ModelDelta) -> f64 {
+    let text = match delta {
+        ModelDelta::Cot(delta) => delta.text.as_str(),
+        ModelDelta::Output(delta) => delta.text.as_str(),
+        ModelDelta::ToolCallId { text, .. }
+        | ModelDelta::ToolCallName { text, .. }
+        | ModelDelta::ToolCallArguments { text, .. } => text.as_str(),
+        ModelDelta::Usage(_) | ModelDelta::Finish(_) => return 0.0,
+    };
+    text.chars()
+        .map(|character| if character.is_ascii() { 0.25 } else { 1.0 })
+        .sum()
+}
+
+#[derive(Default)]
+struct ThroughputWindow {
+    samples: VecDeque<(f64, f64)>,
+    tokens: f64,
+}
+
+impl ThroughputWindow {
+    fn record(&mut self, now_ms: f64, tokens: f64) {
+        if tokens <= 0.0 {
+            return;
+        }
+        self.samples.push_back((now_ms, tokens));
+        self.tokens += tokens;
+        self.prune(now_ms);
+    }
+
+    fn prune(&mut self, now_ms: f64) {
+        while let Some(&(sampled_at, tokens)) = self.samples.front() {
+            if now_ms - sampled_at <= TPS_WINDOW_MS {
+                break;
+            }
+            self.samples.pop_front();
+            self.tokens -= tokens;
+        }
+        if self.samples.is_empty() {
+            self.tokens = 0.0;
+        }
+    }
+
+    fn tps(&self, now_ms: f64) -> Option<f64> {
+        let &(first_sample, _) = self.samples.front()?;
+        let span_ms = (now_ms - first_sample).max(TPS_MIN_SPAN_MS);
+        Some(self.tokens * 1000.0 / span_ms)
+    }
+}
 
 struct FrameScheduler {
     requested: bool,
@@ -111,6 +177,8 @@ struct LiveState {
     usage: Option<ModelUsage>,
     usage_dirty: bool,
     finish: Option<String>,
+    throughput: ThroughputWindow,
+    throughput_dirty: bool,
     active: bool,
     has_content: bool,
     persisted_in_run: bool,
@@ -127,6 +195,7 @@ pub struct Conversation {
     pub connection: RwSignal<ConnectionStatus>,
     pub live_visible: RwSignal<bool>,
     pub live_note: RwSignal<String>,
+    pub live_tps: RwSignal<Option<f64>>,
     pub stream_error: RwSignal<Option<String>>,
     pub history_loading: RwSignal<bool>,
     pub has_more_history: RwSignal<bool>,
@@ -146,12 +215,14 @@ impl Conversation {
         let usage_node = NodeRef::new();
         let scroll_node = NodeRef::new();
         let follow_output = Rc::new(Cell::new(true));
+        let live_tps = RwSignal::new(None);
         let render_callback = make_render_callback(
             Rc::downgrade(&live),
             cot_node,
             output_node,
             tools_node,
             usage_node,
+            live_tps,
             scroll_node,
             follow_output.clone(),
         );
@@ -172,6 +243,7 @@ impl Conversation {
             connection: RwSignal::new(ConnectionStatus::Connecting),
             live_visible: RwSignal::new(false),
             live_note: RwSignal::new(String::new()),
+            live_tps,
             stream_error: RwSignal::new(None),
             history_loading: RwSignal::new(false),
             has_more_history: RwSignal::new(false),
@@ -300,18 +372,25 @@ impl Conversation {
                     active: true,
                     ..LiveState::default()
                 };
+                self.live_tps.set(None);
                 self.live_note.set("正在生成…".to_owned());
                 self.live_visible.set(true);
                 self.stream_error.set(None);
                 self.schedule_scroll();
             }
             AgentEvent::ModelDelta { delta } => {
+                let tokens = estimate_delta_tokens(&delta);
                 {
                     let mut live = self.live.borrow_mut();
                     if !live.active {
                         live.active = true;
+                        live.throughput = ThroughputWindow::default();
                         self.live_note.set("正在生成…".to_owned());
                         self.live_visible.set(true);
+                    }
+                    if tokens > 0.0 {
+                        live.throughput.record(now_ms(), tokens);
+                        live.throughput_dirty = true;
                     }
                     match delta {
                         ModelDelta::Cot(delta) => {
@@ -378,6 +457,7 @@ impl Conversation {
                         self.stream_error.set(Some("模型推理异常结束".to_owned()));
                     }
                 }
+                self.live_tps.set(None);
                 self.schedule_scroll();
             }
             AgentEvent::FinalOutput => {}
@@ -425,6 +505,7 @@ impl Conversation {
         *self.live.borrow_mut() = LiveState::default();
         self.live_visible.set(false);
         self.live_note.set(String::new());
+        self.live_tps.set(None);
     }
 
     fn clear_live_nodes(&self) {
@@ -463,6 +544,7 @@ fn make_render_callback(
     output_node: NodeRef<html::Div>,
     tools_node: NodeRef<html::Pre>,
     usage_node: NodeRef<html::Div>,
+    live_tps: RwSignal<Option<f64>>,
     scroll_node: NodeRef<html::Div>,
     follow_output: Rc<Cell<bool>>,
 ) -> RenderCallback {
@@ -470,7 +552,7 @@ fn make_render_callback(
         let Some(live) = live.upgrade() else {
             return;
         };
-        let (tools, usage) = {
+        let (tools, usage, tps) = {
             let mut live = live.borrow_mut();
             let cot = std::mem::take(&mut live.pending_cot);
             let output = std::mem::take(&mut live.pending_output);
@@ -486,6 +568,12 @@ fn make_render_callback(
             } else {
                 None
             };
+            let tps = if live.throughput_dirty {
+                live.throughput_dirty = false;
+                Some(live.throughput.tps(now_ms()))
+            } else {
+                None
+            };
             if let Some(node) = cot_node.get_untracked() {
                 live.cot_md.attach(node.into());
             }
@@ -498,7 +586,7 @@ fn make_render_callback(
             if !output.is_empty() {
                 live.output_md.push(&output);
             }
-            (tools, usage)
+            (tools, usage, tps)
         };
         if let Some(tools) = tools
             && let Some(node) = tools_node.get_untracked()
@@ -509,6 +597,9 @@ fn make_render_callback(
             && let Some(node) = usage_node.get_untracked()
         {
             node.set_text_content(Some(&usage));
+        }
+        if let Some(tps) = tps {
+            live_tps.set(tps);
         }
 
         // 每次 DOM 写入后至多进行一次布局读取；用户上翻时不强制跟随。
@@ -748,6 +839,72 @@ mod tests {
         );
         assert!(!conversation.live_visible.get_untracked());
         assert!(!conversation.live.borrow().has_content);
+    }
+
+    #[test]
+    fn delta_token_estimates_follow_text_width() {
+        assert_eq!(
+            estimate_delta_tokens(&ModelDelta::Output(crate::models::OutputDelta {
+                text: "abcd".to_owned(),
+            })),
+            1.0
+        );
+        assert_eq!(
+            estimate_delta_tokens(&ModelDelta::Output(crate::models::OutputDelta {
+                text: "你好".to_owned(),
+            })),
+            2.0
+        );
+        assert_eq!(
+            estimate_delta_tokens(&ModelDelta::Usage(ModelUsage::default())),
+            0.0
+        );
+        assert_eq!(
+            estimate_delta_tokens(&ModelDelta::ToolCallArguments {
+                index: 0,
+                text: "{\"a\":1}".to_owned(),
+            }),
+            1.75
+        );
+    }
+
+    #[test]
+    fn throughput_window_uses_only_recent_samples() {
+        let mut window = ThroughputWindow::default();
+        assert_eq!(window.tps(0.0), None);
+
+        window.record(0.0, 10.0);
+        assert_eq!(window.tps(0.0), Some(25.0));
+
+        window.record(1_000.0, 10.0);
+        assert_eq!(window.tps(1_000.0), Some(20.0));
+
+        window.record(2_500.0, 5.0);
+        assert_eq!(window.tps(2_500.0), Some(10.0));
+        assert_eq!(window.tokens, 15.0);
+    }
+
+    #[test]
+    fn model_delta_updates_live_tps_until_inference_finishes() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_live_event(AgentEvent::InferenceStarted);
+        conversation.apply_live_event(AgentEvent::ModelDelta {
+            delta: ModelDelta::Output(crate::models::OutputDelta {
+                text: "hello world".to_owned(),
+            }),
+        });
+        assert_eq!(conversation.live_tps.get_untracked(), None);
+
+        (conversation.render_callback)();
+        let tps = conversation
+            .live_tps
+            .get_untracked()
+            .expect("a rendered delta should publish an estimated tps");
+        assert!(tps > 0.0);
+
+        conversation.apply_live_event(AgentEvent::InferenceFinished { is_error: true });
+        assert_eq!(conversation.live_tps.get_untracked(), None);
     }
 
     #[test]
