@@ -252,9 +252,7 @@ async fn run_shell(spec: ShellSpec, command: String, cancel: CancellationToken) 
         // Future 被 shutdown 直接 drop 时，至少保证 Shell 自身一定收到终止请求。
         .kill_on_drop(true);
     match spec.kind {
-        ShellKind::Cmd => {
-            process.args(["/d", "/s", "/c"]).arg(command);
-        }
+        ShellKind::Cmd => configure_cmd(&mut process, &command),
         ShellKind::PowerShell => {
             process
                 .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
@@ -329,6 +327,22 @@ async fn run_shell(spec: ShellSpec, command: String, cancel: CancellationToken) 
         Ok(result) => Some(Ok(result)),
         Err(error) => shell_error(error),
     }
+}
+
+/// cmd.exe 自行解析 `/c` 之后的命令行，不遵循 Windows 的 argv 引用规则。
+/// `/s` 会剥掉命令最外层的一对引号，因此用 raw_arg 传入被一对引号包裹的原始命令，
+/// 避免 Rust 把命令中的 `"` 转义成 `\"`（cmd 不识别反斜杠转义）。
+#[cfg(windows)]
+fn configure_cmd(process: &mut Command, command: &str) {
+    process
+        .args(["/d", "/s", "/c"])
+        .raw_arg(format!("\"{command}\""));
+}
+
+/// Cmd 只会在 Windows 上被检测到；此实现仅用于让 match 覆盖所有平台。
+#[cfg(not(windows))]
+fn configure_cmd(process: &mut Command, command: &str) {
+    process.args(["/d", "/s", "/c"]).arg(command);
 }
 
 fn shell_error(error: String) -> ToolExecResult {
@@ -668,6 +682,27 @@ mod tests {
                 result.text
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_preserves_double_quotes_in_commands() {
+        let Some(spec) = detect_shells()
+            .into_iter()
+            .find(|shell| matches!(shell.kind, ShellKind::Cmd))
+        else {
+            return;
+        };
+        let result = run_shell(
+            spec,
+            r#"echo abc "def" ghi"#.to_owned(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result.text.contains(r#"abc "def" ghi"#), "{}", result.text);
+        assert!(!result.text.contains(r#"\""#), "{}", result.text);
     }
 
     #[cfg(any(unix, windows))]
