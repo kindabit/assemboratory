@@ -359,7 +359,7 @@ async fn build_shell_result(stdout: &[u8], stderr: &[u8]) -> Result<RawToolResul
 
     let mut sections = Vec::new();
     if !stdout.is_empty() {
-        let (tail, truncated) = output_tail(&String::from_utf8_lossy(stdout));
+        let (tail, truncated) = output_tail(&decode_output(stdout));
         sections.push(output_section("标准输出", &tail));
         if truncated {
             let path = write_full_output("stdout", "标准输出", stdout).await?;
@@ -367,7 +367,7 @@ async fn build_shell_result(stdout: &[u8], stderr: &[u8]) -> Result<RawToolResul
         }
     }
     if !stderr.is_empty() {
-        let (tail, truncated) = output_tail(&String::from_utf8_lossy(stderr));
+        let (tail, truncated) = output_tail(&decode_output(stderr));
         sections.push(output_section("错误输出", &tail));
         if truncated {
             let path = write_full_output("stderr", "错误输出", stderr).await?;
@@ -379,6 +379,79 @@ async fn build_shell_result(stdout: &[u8], stderr: &[u8]) -> Result<RawToolResul
         text: sections.join("\n\n"),
         media_list: Vec::new(),
     })
+}
+
+fn decode_output(output: &[u8]) -> String {
+    // pwsh 和显式切换到 UTF-8 的命令直接输出 UTF-8，不能被系统代码页二次解码。
+    if let Ok(output) = std::str::from_utf8(output) {
+        return output.to_owned();
+    }
+
+    #[cfg(windows)]
+    if let Some(output) = decode_windows_output(output) {
+        return output;
+    }
+
+    String::from_utf8_lossy(output).into_owned()
+}
+
+/// Windows Shell 通常使用控制台输出代码页，而不是 UTF-8。
+/// 无控制台进程退回 OEM/ANSI 代码页；额外候选也兼容未继承控制台代码页的原生命令。
+#[cfg(windows)]
+fn decode_windows_output(output: &[u8]) -> Option<String> {
+    use windows_sys::Win32::{
+        Globalization::{GetACP, GetOEMCP},
+        System::Console::GetConsoleOutputCP,
+    };
+
+    let console = unsafe { GetConsoleOutputCP() };
+    let oem = unsafe { GetOEMCP() };
+    let ansi = unsafe { GetACP() };
+    [console, oem, ansi]
+        .into_iter()
+        .filter(|code_page| *code_page != 0)
+        .find_map(|code_page| decode_windows_code_page(output, code_page))
+}
+
+#[cfg(windows)]
+fn decode_windows_code_page(output: &[u8], code_page: u32) -> Option<String> {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+
+    let input_len = i32::try_from(output.len()).ok()?;
+    if input_len == 0 {
+        return Some(String::new());
+    }
+
+    let wide_len = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            output.as_ptr(),
+            input_len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if wide_len <= 0 {
+        return None;
+    }
+
+    let mut wide = vec![0u16; wide_len as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            output.as_ptr(),
+            input_len,
+            wide.as_mut_ptr(),
+            wide_len,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    Some(String::from_utf16_lossy(&wide))
 }
 
 fn output_tail(output: &str) -> (String, bool) {
@@ -611,6 +684,59 @@ mod tests {
     async fn empty_output_has_a_dedicated_result() {
         let result = build_shell_result(&[], &[]).await.unwrap();
         assert_eq!(result.text, "shell 命令没有产生任何输出");
+    }
+
+    #[test]
+    fn valid_utf8_output_is_preserved() {
+        let output = "中文输出🙂";
+        assert_eq!(decode_output(output.as_bytes()), output);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_code_page_decoding_supports_gbk_chinese() {
+        // “中文输出”的 GBK/代码页 936 字节序列。
+        let output = [0xd6, 0xd0, 0xce, 0xc4, 0xca, 0xe4, 0xb3, 0xf6];
+        assert_eq!(
+            decode_windows_code_page(&output, 936).as_deref(),
+            Some("中文输出")
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_shells_decode_chinese_output() {
+        use windows_sys::Win32::{Globalization::GetOEMCP, System::Console::GetConsoleOutputCP};
+
+        let console = unsafe { GetConsoleOutputCP() };
+        let uses_gbk = console == 936 || (console == 0 && unsafe { GetOEMCP() } == 936);
+        if !uses_gbk {
+            return;
+        }
+
+        for spec in detect_shells() {
+            let command = match spec.kind {
+                ShellKind::Cmd => "echo 中文输出",
+                ShellKind::PowerShell => "Write-Output '中文输出'",
+                ShellKind::Posix => continue,
+            };
+            let result = run_shell(spec.clone(), command.to_owned(), CancellationToken::new())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                result.text.contains("中文输出"),
+                "{}: {}",
+                spec.name,
+                result.text
+            );
+            assert!(
+                !result.text.contains('\0'),
+                "{}: {}",
+                spec.name,
+                result.text
+            );
+        }
     }
 
     #[tokio::test]
