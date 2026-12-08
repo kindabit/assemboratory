@@ -210,19 +210,6 @@ pub enum AbstractMessage {
     ToolResult(AbstractToolResultMessage),
 }
 
-impl AbstractMessage {
-    pub fn message_type(&self) -> AbstractMessageType {
-        match self {
-            AbstractMessage::System(_) => AbstractMessageType::System,
-            AbstractMessage::User(_) => AbstractMessageType::User,
-            AbstractMessage::Cot(_) => AbstractMessageType::Cot,
-            AbstractMessage::Output(_) => AbstractMessageType::Output,
-            AbstractMessage::ToolCall(_) => AbstractMessageType::ToolCall,
-            AbstractMessage::ToolResult(_) => AbstractMessageType::ToolResult,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AbstractMessageType {
     System,

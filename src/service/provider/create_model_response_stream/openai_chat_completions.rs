@@ -10,6 +10,7 @@ use crate::service::{
 };
 
 mod build_request_body;
+mod compat;
 mod parse_response;
 mod parse_response_stream;
 
@@ -28,7 +29,7 @@ pub(super) async fn request_stream(
         ..
     } = parameter;
     let http = create_http_client(&network_parameter)?;
-    let body = build_request_body::build_request_body(
+    let mut body = build_request_body::build_request_body(
         model, tool_store, messages, true, preset, max_tokens,
     )?;
     let format = Format::OpenAIChatCompletions;
@@ -39,7 +40,13 @@ pub(super) async fn request_stream(
                 provider_id: provider.id().to_owned(),
                 format,
             })?;
-    let headers = build_request_headers(provider, &key)?;
+    let mut headers = build_request_headers(&key)?;
+    compat::adapt_request(
+        provider.provider_tag(),
+        model.model_tag(),
+        &mut headers,
+        &mut body,
+    )?;
     let response = tokio::time::timeout(
         Duration::from_millis(network_parameter.streaming_first_token_timeout),
         send_request(&http, endpoint, headers, &body),
@@ -47,5 +54,10 @@ pub(super) async fn request_stream(
     .await
     .map_err(|_| CreateStreamRequestError::RequestTimeout)??;
 
-    parse_response_stream::parse_response_stream(model, response, &network_parameter).await
+    parse_response_stream::parse_response_stream(
+        compat::ResponseAdapter::new(provider.provider_tag(), model.model_tag()),
+        response,
+        &network_parameter,
+    )
+    .await
 }

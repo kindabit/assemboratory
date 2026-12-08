@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use futures_util::{StreamExt, TryStreamExt};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{
-    service::{provider::ModelResponseStream, provider_store::types::Model},
+    service::provider::ModelResponseStream,
     types::{
         AbstractCotMessage, AbstractOutputMessage, ModelResponseDelta, ModelResponseUsage,
         NetworkParameter,
@@ -14,13 +15,14 @@ use crate::{
 use super::{
     super::sse_decoder::{SseDecoder, SseEvent},
     super::{CreateStreamRequestError, read_response_body},
+    compat::ResponseAdapter,
     parse_response::{RawUsage, parse_cache_usage, parse_finish_reason},
 };
 
 struct ResponseStreamState<S> {
     byte_stream: S,
     decoder: SseDecoder,
-    model: Model,
+    adapter: ResponseAdapter,
     url: String,
     first_token_timeout: Duration,
     sse_timeout: Duration,
@@ -30,7 +32,7 @@ struct ResponseStreamState<S> {
 
 /// 将 Chat Completions HTTP 响应转换为统一增量响应流
 pub(super) async fn parse_response_stream(
-    model: &Model,
+    adapter: ResponseAdapter,
     reqwest_response: reqwest::Response,
     network_parameter: &NetworkParameter,
 ) -> Result<ModelResponseStream, CreateStreamRequestError> {
@@ -52,7 +54,7 @@ pub(super) async fn parse_response_stream(
     let state = ResponseStreamState {
         byte_stream: reqwest_response.bytes_stream(),
         decoder: SseDecoder::new(),
-        model: model.clone(),
+        adapter,
         url,
         first_token_timeout,
         sse_timeout: Duration::from_millis(network_parameter.streaming_sse_timeout),
@@ -83,7 +85,7 @@ pub(super) async fn parse_response_stream(
                 }
                 let events = state.decoder.push(&chunk).map_err(invalid_sse_utf8)?;
                 let mut deltas = Vec::new();
-                state.finished = append_event_deltas(&state.model, events, &mut deltas)?;
+                state.finished = append_event_deltas(&mut state.adapter, events, &mut deltas)?;
                 Ok(Some((deltas, state)))
             }
             Some(Err(error)) => Err(if error.is_timeout() {
@@ -99,7 +101,10 @@ pub(super) async fn parse_response_stream(
                     .finish()
                     .map_err(invalid_sse_utf8)?;
                 let mut deltas = Vec::new();
-                append_event_deltas(&state.model, events, &mut deltas)?;
+                let finished = append_event_deltas(&mut state.adapter, events, &mut deltas)?;
+                if !finished {
+                    append_standard_deltas(state.adapter.finish()?, &mut deltas)?;
+                }
                 Ok(Some((deltas, state)))
             }
         }
@@ -133,30 +138,44 @@ fn http_status_error(status: reqwest::StatusCode, body: &[u8]) -> CreateStreamRe
     }
 }
 
-/// 将一批 SSE 事件解析并追加到统一增量列表
+/// 先将一批 SSE 事件标准化，再交给标准解析器追加统一增量。
 fn append_event_deltas(
-    model: &Model,
+    adapter: &mut ResponseAdapter,
     events: Vec<SseEvent>,
     deltas: &mut Vec<ModelResponseDelta>,
 ) -> Result<bool, CreateStreamRequestError> {
     for event in events {
         if event.data == "[DONE]" {
+            append_standard_deltas(adapter.finish()?, deltas)?;
             return Ok(true);
         }
-        deltas.extend(parse_response_data(model, &event.data)?);
+        let data = serde_json::from_str(&event.data).map_err(|error| {
+            CreateStreamRequestError::InvalidResponse {
+                message: format!("failed to decode provider chat completion chunk: {error}"),
+            }
+        })?;
+        append_standard_deltas(adapter.normalize(data)?, deltas)?;
     }
     Ok(false)
 }
 
-/// 将单个 SSE `data` 中的 Chat Completions JSON 响应块转换为统一响应增量
-fn parse_response_data(
-    model: &Model,
-    data: &str,
-) -> Result<Vec<ModelResponseDelta>, CreateStreamRequestError> {
-    let completion: RawStreamCompletion =
-        serde_json::from_str(data).map_err(|error| CreateStreamRequestError::InvalidResponse {
-            message: format!("failed to decode chat completion chunk: {error}"),
-        })?;
+fn append_standard_deltas(
+    chunks: Vec<Value>,
+    deltas: &mut Vec<ModelResponseDelta>,
+) -> Result<(), CreateStreamRequestError> {
+    for chunk in chunks {
+        deltas.extend(parse_response_data(chunk)?);
+    }
+    Ok(())
+}
+
+/// 将一条标准 Chat Completions JSON 响应块转换为统一响应增量。
+fn parse_response_data(data: Value) -> Result<Vec<ModelResponseDelta>, CreateStreamRequestError> {
+    let completion: RawStreamCompletion = serde_json::from_value(data).map_err(|error| {
+        CreateStreamRequestError::InvalidResponse {
+            message: format!("failed to decode standard chat completion chunk: {error}"),
+        }
+    })?;
     let mut deltas = Vec::new();
 
     if let Some(choice) = completion.choices.into_iter().next() {
@@ -203,7 +222,7 @@ fn parse_response_data(
     }
 
     if let Some(usage) = completion.usage {
-        let (cache_hit_tokens, cache_miss_tokens) = parse_cache_usage(model, &usage)?;
+        let (cache_hit_tokens, cache_miss_tokens) = parse_cache_usage(&usage);
         deltas.push(ModelResponseDelta::Usage(ModelResponseUsage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,

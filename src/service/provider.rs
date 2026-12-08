@@ -1,3 +1,19 @@
+//! 各 Format 下的不同方言的适配可以被描述为下面这两个问题：
+//!
+//! 一、请求处理问题
+//!
+//! 已知当前的 ModelTag 和 ProviderTag
+//! 已知 provider 的文档或已验证行为
+//! 已持有符合 Format 官方标准的请求体
+//! 应该对标准请求做什么修改才能适配当前 provider 的接口
+//!
+//! 二、反馈处理问题
+//!
+//! 已知当前的 ModelTag 和 ProviderTag
+//! 已知 provider 的文档或已验证行为
+//! 已持有 provider 反馈体（ SSE 片段）
+//! 应该对 provider 反馈做什么修改才能将其转换为标准反馈体
+
 mod create_model_response_stream;
 
 use std::pin::Pin;
@@ -207,10 +223,6 @@ impl StreamRequest {
             },
             None => None,
         }
-    }
-
-    pub fn snapshot(&self) -> &ModelResponseSnapshot {
-        &self.snapshot
     }
 
     pub fn into_response(self) -> Result<ModelResponse, StreamRequestIntoResponseError> {

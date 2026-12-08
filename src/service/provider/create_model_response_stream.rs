@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     service::{
         provider::{CreateStreamRequestError, ModelResponseStream, RequestParameterBundle},
-        provider_store::types::{Format, Model, Provider, ProviderTag},
+        provider_store::types::{Format, Model, Provider},
         tool_store::ToolStore,
     },
     types::NetworkParameter,
@@ -41,14 +41,9 @@ fn create_http_client(
         })
 }
 
-fn build_request_headers(
-    provider: &Provider,
-    key: &str,
-) -> Result<HeaderMap, CreateStreamRequestError> {
-    let authorization = match provider.provider_tag() {
-        ProviderTag::CommandCode => HeaderValue::from_str(&format!("Bearer {key}"))
-            .map_err(|_| CreateStreamRequestError::InvalidApiKey)?,
-    };
+fn build_request_headers(key: &str) -> Result<HeaderMap, CreateStreamRequestError> {
+    let authorization = HeaderValue::from_str(&format!("Bearer {key}"))
+        .map_err(|_| CreateStreamRequestError::InvalidApiKey)?;
 
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, authorization);

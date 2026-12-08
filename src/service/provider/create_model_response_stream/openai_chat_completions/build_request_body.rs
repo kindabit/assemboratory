@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use crate::{
     service::{
         provider::CreateStreamRequestError,
-        provider_store::types::{Model, ModelTag, Preset},
+        provider_store::types::{Modality, Model, Preset},
         tool_store::ToolStore,
     },
     types::{
@@ -175,10 +175,8 @@ fn build_content(
     }
 
     for media in media_list {
-        let supported = match model.model_tag() {
-            ModelTag::DeepseekFlash | ModelTag::GlmFlash => media.mime.starts_with("image/"),
-            ModelTag::LingFlash => false,
-        };
+        let supported = Modality::from_media_mime(&media.mime)
+            .is_some_and(|modality| model.input_modalities().contains(&modality));
         if !supported {
             return Err(CreateStreamRequestError::UnsupportedMedia {
                 model: model.id().to_string(),
@@ -206,6 +204,13 @@ fn apply_preset(
     model: &Model,
     preset: Preset,
 ) -> Result<(), CreateStreamRequestError> {
+    if !model.presets().contains(&preset) {
+        return Err(CreateStreamRequestError::UnsupportedPreset {
+            model: model.id().to_string(),
+            preset,
+        });
+    }
+
     let reasoning_effort = match preset {
         Preset::Off => "off",
         Preset::Low => "low",
@@ -213,22 +218,6 @@ fn apply_preset(
         Preset::High => "high",
         Preset::Max => "max",
     };
-    let supported = match (model.model_tag(), preset) {
-        (
-            ModelTag::DeepseekFlash,
-            Preset::Off | Preset::Low | Preset::Medium | Preset::High | Preset::Max,
-        )
-        | (ModelTag::GlmFlash, Preset::Low | Preset::High | Preset::Max)
-        | (ModelTag::LingFlash, Preset::Low) => true,
-        _ => false,
-    };
-    if !supported {
-        return Err(CreateStreamRequestError::UnsupportedPreset {
-            model: model.id().to_string(),
-            preset,
-        });
-    }
-
     body.insert("reasoning_effort".to_string(), json!(reasoning_effort));
     Ok(())
 }
