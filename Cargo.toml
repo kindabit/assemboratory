@@ -21,6 +21,7 @@ grep-searcher = "0.1"
 ignore = "0.4"
 # keyring 3 默认使用 mock；必须显式启用各平台的真实系统凭据存储。
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
+lol_html = "3.0.3"
 mime = "0.3"
 mime_guess = "2"
 rand = "0.10.4"

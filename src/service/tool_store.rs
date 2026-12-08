@@ -17,6 +17,7 @@ mod replace;
 mod search;
 mod shell;
 mod spawn_child_agent;
+mod web_fetch;
 mod write;
 
 use std::{
@@ -561,6 +562,7 @@ pub fn create_tool_store() -> ToolStore {
             replace::replace(),
             write::write(),
             shell::shell(&shells),
+            web_fetch::web_fetch(),
             question::question(),
         ],
         shells,
@@ -891,6 +893,7 @@ mod tests {
             "replace",
             "write",
             "shell",
+            "web_fetch",
             "question",
         ] {
             assert!(
