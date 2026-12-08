@@ -3,226 +3,28 @@
 //! 工具交互只存在于内存：Agent Actor 在创建 tool_execution 记录之前先完成交互，
 //! 交互未结算时进程直接退出不会留下任何需要清理的东西。
 
-mod child_agent;
-mod command_child_agent;
-mod edit_line;
-mod glob;
-mod grep;
-mod list_agent_presets;
-mod list_closed_neighbourhood;
-mod question;
-mod read_media;
-mod read_text;
-mod replace;
-mod search;
-mod shell;
-mod spawn_child_agent;
-mod web_fetch;
-mod write;
+mod built_in;
+mod types;
+mod util;
 
 use std::{
     collections::HashMap,
-    panic::AssertUnwindSafe,
     sync::atomic::{AtomicI64, Ordering},
 };
 
-use futures_util::{FutureExt, future::BoxFuture};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::{System, service::agent_event_hub::AgentEvent, types::AbstractMedia};
+use crate::{System, service::agent_event_hub::AgentEvent};
 
-pub struct ToolDefinition {
-    pub name: String,
-    pub description: String,
-
-    // 描述工具参数的 json schema
-    pub parameters_schema: Value,
-    pub exec: Exec,
-
-    pub interact: Interact,
-
-    pub preflight: Preflight,
-}
-
-pub struct RawToolResult {
-    /// 工具成功产生的文本正文
-    pub text: String,
-    pub media_list: Vec<AbstractMedia>,
-}
-
-pub type ToolExecResult = Option<Result<RawToolResult, String>>;
-
-pub enum ToolExecOutcome {
-    Sync(BoxFuture<'static, ToolExecResult>),
-    Async {
-        /// 异步工具调用必填的标题，由 ToolStore 在解析参数后统一填入。
-        title: String,
-        /// 立即回填给大模型的回执
-        receipt: RawToolResult,
-        /// tokio 任务句柄，返回 None 表示被取消，返回 Some(Err) 表示执行失败
-        task: BoxFuture<'static, ToolExecResult>,
-    },
-}
-
-fn text_result(text: impl Into<String>) -> ToolExecResult {
-    Some(Ok(RawToolResult {
-        text: text.into(),
-        media_list: Vec::new(),
-    }))
-}
-
-fn text_error(text: impl Into<String>) -> ToolExecResult {
-    Some(Err(text.into()))
-}
-
-fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_owned()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    }
-}
-
-/// 准备一次工具执行。真正的同步或异步工作由返回的 Future 完成
-/// fn(system, agent_id, parameter, cancel token)
-type Exec = fn(System, String, Value, CancellationToken) -> ToolExecOutcome;
-
-/// 准备一次工具交互，返回 [`Interaction::None`] 表示该工具在当前参数下不需要交互
-/// 工具不存在或参数非法时返回 [`InteractionError`]，此时不会发起任何交互
-/// fn(system, agent_id, parameter)
-type Interact = fn(System, String, &Value) -> Result<Interaction, InteractionError>;
-
-/// 工具执行前的预检，返回 [`Ok(Some)`] 表示工具不需要再执行，Agent Actor 直接把结果作为 ToolResult
-/// 工具不存在、参数非法、交互结果的变体与交互不匹配或工具自己拒绝交互结果时返回 [`PreflightError`]
-/// fn(system, agent_id, parameter, interaction result)
-type Preflight =
-    fn(System, String, &Value, InteractionResult) -> Result<Option<RawToolResult>, PreflightError>;
-
-/// 不需要交互的工具使用它
-fn no_interaction(
-    _system: System,
-    _agent_id: String,
-    _parameter: &Value,
-) -> Result<Interaction, InteractionError> {
-    Ok(Interaction::None)
-}
-
-/// 不需要预检的工具使用它
-fn no_preflight(
-    _system: System,
-    _agent_id: String,
-    _parameter: &Value,
-    _interaction_result: InteractionResult,
-) -> Result<Option<RawToolResult>, PreflightError> {
-    Ok(None)
-}
-
-/// 一个需要用户回答的问题
-#[derive(Clone, Serialize)]
-pub struct Question {
-    /// 问题简述，单行
-    pub brief: String,
-    /// 问题详情
-    pub detail: Option<String>,
-    /// 候选选项，可以为空
-    pub options: Vec<QuestionOption>,
-    /// 是否允许选中多个候选项；没有候选项时可以省略
-    pub multiple: Option<bool>,
-}
-
-/// 问题的一个候选选项
-#[derive(Clone, Serialize)]
-pub struct QuestionOption {
-    /// 候选简述，单行
-    pub brief: String,
-    /// 候选详情
-    pub detail: Option<String>,
-}
-
-/// 用户对一个问题的回答，与 [`Question`] 按下标一一对应
-#[derive(Debug, Deserialize)]
-pub struct QuestionAnswer {
-    /// 被选中的候选项在对应问题 options 中的下标
-    pub selected_options: Vec<usize>,
-    /// 用户的自由回答内容
-    pub free_answer: String,
-}
-
-/// 一个交互，一个需要客户端参与的过程
-#[derive(Clone, Serialize)]
-pub enum Interaction {
-    /// 审批交互
-    Approval {
-        /// 呈现给用户的需要被审批的内容，由工具决定如何生成
-        message: String,
-    },
-
-    /// 提问交互
-    Question {
-        /// 呈现给用户的问题清单，由工具决定如何生成
-        questions: Vec<Question>,
-    },
-
-    /// 表示不需要交互
-    None,
-}
-
-impl Interaction {
-    /// 交互结果必须与交互本身的变体一一对应，否则结算会绕过工具自己声明的交互
-    ///
-    /// 结果的内容是否与交互声明的内容一致由工具自己在预检中判断
-    fn accepts(&self, interaction_result: &InteractionResult) -> bool {
-        matches!(
-            (self, interaction_result),
-            (
-                Interaction::Approval { .. },
-                InteractionResult::Approval { .. }
-            ) | (
-                Interaction::Question { .. },
-                InteractionResult::Question { .. }
-            ) | (Interaction::None, InteractionResult::None)
-        )
-    }
-}
-
-/// 交互结果，与 [`Interaction`] 中的变体一一对应
-#[derive(Deserialize)]
-pub enum InteractionResult {
-    /// 审批交互结果
-    Approval {
-        is_approved: bool,
-        reject_reason: String,
-    },
-
-    /// 提问交互结果，与 [`Interaction::Question`] 中的问题按下标一一对应
-    Question { answers: Vec<QuestionAnswer> },
-
-    /// 表示不需要交互
-    None,
-}
-
-/// 一条等待结算的交互，客户端凭 interaction_id 结算
-#[derive(Clone, Serialize)]
-pub struct PendingInteraction {
-    pub interaction_id: i64,
-    pub interaction: Interaction,
-}
-
-/// 一条等待结算的交互以及把结算结果送回等待方的通道
-struct WaitingInteraction {
-    interaction: Interaction,
-    responder: oneshot::Sender<InteractionResult>,
-}
+pub use types::*;
+pub(crate) use util::*;
 
 pub struct ToolStore {
     definitions: Vec<ToolDefinition>,
-    shells: Vec<shell::ShellSpec>,
+    shells: Vec<built_in::shell::ShellSpec>,
 
     /// 指定 agent 有一系列正在等待处理的交互
     /// map<agent id, map<interaction id, interaction>>
@@ -464,7 +266,7 @@ impl ToolStore {
             .await
     }
 
-    fn shell_spec(&self, name: &str) -> Option<shell::ShellSpec> {
+    fn shell_spec(&self, name: &str) -> Option<built_in::shell::ShellSpec> {
         self.shells.iter().find(|shell| shell.name == name).cloned()
     }
 }
@@ -487,29 +289,6 @@ fn remove_interaction(
     removed
 }
 
-/// 审批交互被拒绝时返回被拒绝的结果，否则返回 None 由工具继续执行
-///
-/// 只接受审批交互的结果：没有发起审批的工具不会调用它，调用方负责从交互结果中取出审批结论
-fn rejected_by_approval(
-    tool_name: &str,
-    parameter: &Value,
-    is_approved: bool,
-    reject_reason: String,
-) -> Option<RawToolResult> {
-    if is_approved {
-        return None;
-    }
-    let title = tool_title(parameter).filter(|title| !title.trim().is_empty());
-    Some(RawToolResult {
-        text: crate::service::prompt::fill_tool_rejected(
-            tool_name,
-            title.as_deref(),
-            &reject_reason,
-        ),
-        media_list: Vec::new(),
-    })
-}
-
 /// 参数不是合法 JSON 时面向模型的结果，由 Agent Actor 在解析工具参数失败时使用
 pub(in crate::service) fn invalid_parameter_result(
     tool_name: &str,
@@ -525,17 +304,6 @@ pub(in crate::service) fn invalid_parameter_result(
     }
 }
 
-fn catch_tool_panic(
-    task: BoxFuture<'static, ToolExecResult>,
-) -> BoxFuture<'static, ToolExecResult> {
-    Box::pin(async move {
-        match AssertUnwindSafe(task).catch_unwind().await {
-            Ok(result) => result,
-            Err(payload) => text_error(format!("发生 panic：{}", panic_payload_to_string(payload))),
-        }
-    })
-}
-
 /// 从已解析的参数中提取标题。正常执行只在 `execute` 中调用一次；
 /// `pub(in crate::service)` 是为了让异步工具监管器在进程重启后的 recover 中恢复标题。
 pub(in crate::service) fn tool_title(parameter: &Value) -> Option<String> {
@@ -547,23 +315,23 @@ pub(in crate::service) fn tool_title(parameter: &Value) -> Option<String> {
 
 pub fn create_tool_store() -> ToolStore {
     // 只在 System 启动时探测 Shell，并将实际可用的类型填进工具描述。
-    let shells = shell::detect_shells();
+    let shells = built_in::shell::detect_shells();
     ToolStore {
         definitions: vec![
-            list_agent_presets::list_agent_presets(),
-            list_closed_neighbourhood::list_closed_neighbourhood(),
-            spawn_child_agent::spawn_child_agent(),
-            command_child_agent::command_child_agent(),
-            read_media::read_media(),
-            read_text::read_text(),
-            grep::grep(),
-            glob::glob(),
-            edit_line::edit_line(),
-            replace::replace(),
-            write::write(),
-            shell::shell(&shells),
-            web_fetch::web_fetch(),
-            question::question(),
+            built_in::list_agent_presets::list_agent_presets(),
+            built_in::list_closed_neighbourhood::list_closed_neighbourhood(),
+            built_in::spawn_child_agent::spawn_child_agent(),
+            built_in::command_child_agent::command_child_agent(),
+            built_in::read_media::read_media(),
+            built_in::read_text::read_text(),
+            built_in::grep::grep(),
+            built_in::glob::glob(),
+            built_in::edit_line::edit_line(),
+            built_in::replace::replace(),
+            built_in::write::write(),
+            built_in::shell::shell(&shells),
+            built_in::web_fetch::web_fetch(),
+            built_in::question::question(),
         ],
         shells,
         interactions: Mutex::new(HashMap::new()),

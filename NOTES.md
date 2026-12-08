@@ -1,11 +1,16 @@
 agent 之间的可见性， agent 之间互相发送消息
-WebFetch 、 ~~Grep~~ 、 ~~Glob~~ 、 ~~Replace~~ 、 ~~Write~~ 、 WebSearch 、 ~~Question~~ 、 Skill 、 MCP 、 Automation 、 Todo
+~~WebFetch~~ 、 ~~Grep~~ 、 ~~Glob~~ 、 ~~Replace~~ 、 ~~Write~~ 、 WebSearch 、 ~~Question~~ 、 Skill 、 MCP 、 Automation 、 Todo
 会话内检索（在做完上下文压缩以后再做）
 Code Mode
-增量渲染 markdown
 精修 agent 历史
 检测思维链没有进上下文的情况
 一个辅助模型用于自动化审批
+agent 权限，工具权限
+在系统提示词内嵌入当前可见的智能体预设
+
+隐藏 shell 命令行
+
+提示模型新的内置工具和新的 mcp 工具
 
 知道当前有哪些异步 shell 的工具
 常驻用户提示词

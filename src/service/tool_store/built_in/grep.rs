@@ -12,13 +12,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight,
-        search::{
-            DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, PathPattern, SEARCH_TIMEOUT, parse_limit,
-            resolve_path, run_blocking_search, walk,
-        },
-        text_error, text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight, text_error,
+        text_result,
     },
+};
+
+use super::search::{
+    DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, PathPattern, SEARCH_TIMEOUT, parse_limit, resolve_path,
+    run_blocking_search, walk,
 };
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024 * 1024;

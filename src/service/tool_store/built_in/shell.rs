@@ -23,13 +23,13 @@ enum ShellKind {
 }
 
 #[derive(Clone)]
-pub(super) struct ShellSpec {
+pub(in crate::service::tool_store) struct ShellSpec {
     pub name: String,
     program: String,
     kind: ShellKind,
 }
 
-pub(super) fn detect_shells() -> Vec<ShellSpec> {
+pub(in crate::service::tool_store) fn detect_shells() -> Vec<ShellSpec> {
     #[cfg(windows)]
     const CANDIDATES: &[(&str, &str, ShellKind)] = &[
         ("cmd", "cmd.exe", ShellKind::Cmd),
@@ -79,7 +79,7 @@ fn is_executable(path: &std::path::Path) -> bool {
     path.is_file()
 }
 
-pub(super) fn shell(shells: &[ShellSpec]) -> ToolDefinition {
+pub(in crate::service::tool_store) fn shell(shells: &[ShellSpec]) -> ToolDefinition {
     let available = if shells.is_empty() {
         "未检测到可用 Shell".to_owned()
     } else {
