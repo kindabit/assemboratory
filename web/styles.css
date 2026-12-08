@@ -197,7 +197,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .empty-orbit span:nth-child(3) { right: 2px; bottom: 10px; background: #909d8c; }
 .scroll-spacer { height: 20px; }
 
-.message-card { margin: 0 0 17px; content-visibility: auto; contain-intrinsic-block-size: 90px; }
+.message-card { margin: 0 0 17px; }
 .message-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #9b9d95; font-size: 11px; }
 .message-meta > span { color: #74786e; font-weight: 600; }
 .message-meta time { margin-left: auto; font: 10px ui-monospace, monospace; }

@@ -86,7 +86,7 @@ cargo run --release
 
 每个 Agent 面板都严格执行：**建立 SSE 订阅并启动读取 → 请求快照 → 合并初始化期间缓存的事件**。服务端在订阅成功时立即发送不含数据的 SSE 注释，避免 Firefox 等到 keep-alive 才完成 `fetch()`。消息与 inbox 按 ID 去重；若快照已包含一次推理的最终消息，则合并时丢弃对应的临时 delta，防止重复显示。
 
-所有 Agent 共用一个 `requestAnimationFrame` 调度器，每个 Agent 最多约 30 次/秒写 DOM。Cot 与 Output 在一个渲染帧内先合并 delta，再追加 Text 节点；不会在每个 delta 上重建消息列表或替换完整长文本。消息卡片使用 `content-visibility: auto` 跳过不可见内容的绘制，用户向上翻阅时停止自动跟随滚动。断线、SSE lag 或解码错误会触发“重新订阅 + 重新快照”的恢复流程；关闭分屏会主动取消 SSE。
+所有 Agent 共用一个 `requestAnimationFrame` 调度器，每个 Agent 最多约 30 次/秒写 DOM。Cot 与 Output 在一个渲染帧内先合并 delta，再追加 Text 节点；不会在每个 delta 上重建消息列表或替换完整长文本。用户向上翻阅时停止自动跟随滚动。历史分页按插入前的最早消息锚点补偿滚动位置，并通过快照代次与游标丢弃过期响应；重连快照与当前消息相交时保留已加载旧页。断线、SSE lag 或解码错误会触发“重新订阅 + 重新快照”的恢复流程；关闭分屏会主动取消 SSE。
 
 调度器会记录一帧内所有 Agent 渲染回调的耗时：超过约 12ms 时临时拉长帧间隔，恢复后再逐步回到 30fps。
 

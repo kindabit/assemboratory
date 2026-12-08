@@ -201,6 +201,7 @@ pub struct Conversation {
     pub has_more_history: RwSignal<bool>,
     pub follow_output: Rc<Cell<bool>>,
     pub scroll_node: NodeRef<html::Div>,
+    sync_generation: Rc<Cell<u64>>,
     live: Rc<RefCell<LiveState>>,
     nodes: LiveNodes,
     render_callback: RenderCallback,
@@ -249,6 +250,7 @@ impl Conversation {
             has_more_history: RwSignal::new(false),
             follow_output,
             scroll_node,
+            sync_generation: Rc::new(Cell::new(0)),
             live,
             nodes,
             render_callback,
@@ -260,12 +262,37 @@ impl Conversation {
     }
 
     pub fn apply_snapshot(&self, snapshot: AgentSnapshot) {
+        self.sync_generation
+            .set(self.sync_generation.get().wrapping_add(1));
         let mut messages = snapshot.message;
         messages.sort_by_key(|message| message.id);
-        self.has_more_history
-            .set(messages.len() >= HISTORY_PAGE_SIZE);
-        self.messages
-            .set(messages.into_iter().map(Arc::new).collect());
+        let snapshot_len = messages.len();
+        let snapshot_ids: HashSet<i64> = messages.iter().map(|message| message.id).collect();
+        let merge_with_current = self.messages.with_untracked(|items| {
+            !items.is_empty()
+                && items
+                    .iter()
+                    .any(|message| snapshot_ids.contains(&message.id))
+        });
+        self.messages.update(|items| {
+            if merge_with_current {
+                let existing: HashSet<i64> = items.iter().map(|message| message.id).collect();
+                items.extend(
+                    messages
+                        .into_iter()
+                        .filter(|message| !existing.contains(&message.id))
+                        .map(Arc::new),
+                );
+                items.sort_by_key(|message| message.id);
+            } else {
+                // 不相交说明断线期间可能错过了整页消息。保留两段会产生无法由
+                // 当前 before 游标补齐的内部缺口，此时只能回到最新快照。
+                *items = messages.into_iter().map(Arc::new).collect();
+            }
+        });
+        if !merge_with_current {
+            self.has_more_history.set(snapshot_len >= HISTORY_PAGE_SIZE);
+        }
         self.inbox
             .set(snapshot.inbox.into_iter().map(Arc::new).collect());
         self.async_tool_calls.set(
@@ -464,7 +491,23 @@ impl Conversation {
         }
     }
 
-    pub fn prepend_history(&self, history: Vec<Message>) {
+    pub fn history_request_token(&self) -> Option<(u64, i64)> {
+        self.oldest_message_id()
+            .map(|before| (self.sync_generation.get(), before))
+    }
+
+    /// 只有快照代次和分页游标都没有变化时，历史响应才仍属于当前列表。
+    pub fn prepend_history(
+        &self,
+        expected_generation: u64,
+        before: i64,
+        history: Vec<Message>,
+    ) -> bool {
+        if self.sync_generation.get() != expected_generation
+            || self.oldest_message_id() != Some(before)
+        {
+            return false;
+        }
         self.has_more_history
             .set(history.len() >= HISTORY_PAGE_SIZE);
         self.messages.update(|items| {
@@ -477,9 +520,10 @@ impl Conversation {
             );
             items.sort_by_key(|message| message.id);
         });
+        true
     }
 
-    pub fn oldest_message_id(&self) -> Option<i64> {
+    fn oldest_message_id(&self) -> Option<i64> {
         self.messages
             .with_untracked(|messages| messages.first().map(|message| message.id))
     }
@@ -701,6 +745,23 @@ mod tests {
         }
     }
 
+    fn output_messages(range: std::ops::Range<i64>) -> Vec<Message> {
+        range.map(|id| output_message(id, "message")).collect()
+    }
+
+    fn snapshot_with_messages(messages: Vec<Message>) -> AgentSnapshot {
+        AgentSnapshot {
+            message: messages,
+            ..AgentSnapshot::default()
+        }
+    }
+
+    fn loaded_message_ids(conversation: &Conversation) -> Vec<i64> {
+        conversation
+            .messages
+            .with_untracked(|messages| messages.iter().map(|message| message.id).collect())
+    }
+
     fn async_tool(id: &str) -> crate::models::AsyncToolCallInfo {
         crate::models::AsyncToolCallInfo {
             async_tool_execution_id: id.to_owned(),
@@ -719,6 +780,82 @@ mod tests {
                 message: format!("approve {interaction_id}"),
             },
         }
+    }
+
+    #[test]
+    fn overlapping_snapshot_preserves_loaded_history_and_pagination_state() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(21..41)));
+        let (generation, before) = conversation.history_request_token().unwrap();
+        assert!(conversation.prepend_history(generation, before, output_messages(1..21),));
+        assert!(conversation.has_more_history.get_untracked());
+
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(30..46)));
+
+        assert_eq!(
+            loaded_message_ids(&conversation),
+            (1..46).collect::<Vec<_>>()
+        );
+        assert!(conversation.has_more_history.get_untracked());
+    }
+
+    #[test]
+    fn disjoint_snapshot_replaces_history_instead_of_creating_a_gap() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(1..21)));
+
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(41..61)));
+
+        assert_eq!(
+            loaded_message_ids(&conversation),
+            (41..61).collect::<Vec<_>>()
+        );
+        assert!(conversation.has_more_history.get_untracked());
+    }
+
+    #[test]
+    fn history_response_with_consumed_cursor_is_rejected() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(21..41)));
+        let (generation, before) = conversation.history_request_token().unwrap();
+        assert!(conversation.prepend_history(generation, before, output_messages(1..21),));
+
+        assert!(!conversation.prepend_history(generation, before, output_messages(0..1),));
+        assert_eq!(
+            loaded_message_ids(&conversation),
+            (1..41).collect::<Vec<_>>()
+        );
+        assert!(conversation.has_more_history.get_untracked());
+    }
+
+    #[test]
+    fn history_response_from_previous_snapshot_is_rejected() {
+        let _owner = Owner::new();
+        let conversation = Conversation::new("agent".to_owned());
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(21..41)));
+        let (stale_generation, stale_before) = conversation.history_request_token().unwrap();
+
+        conversation.apply_snapshot(snapshot_with_messages(output_messages(21..41)));
+
+        assert!(!conversation.prepend_history(
+            stale_generation,
+            stale_before,
+            output_messages(1..21),
+        ));
+        assert_eq!(
+            loaded_message_ids(&conversation),
+            (21..41).collect::<Vec<_>>()
+        );
+
+        let (generation, before) = conversation.history_request_token().unwrap();
+        assert!(conversation.prepend_history(generation, before, output_messages(1..21),));
+        assert_eq!(
+            loaded_message_ids(&conversation),
+            (1..41).collect::<Vec<_>>()
+        );
     }
 
     #[test]

@@ -33,6 +33,40 @@ pub fn has_child_agents(agents: &[Agent], agent_id: &str) -> bool {
         .any(|agent| agent.parent_id.as_deref() == Some(agent_id))
 }
 
+struct HistoryScrollPosition {
+    element: web_sys::Element,
+    document_top: f64,
+    scroll_top: i32,
+}
+
+impl HistoryScrollPosition {
+    fn capture(node: &HtmlElement, before: i64) -> Option<Self> {
+        let selector = format!(".message-card[data-message-id=\"{before}\"][data-inbox=\"false\"]");
+        let element = node.query_selector(&selector).ok().flatten()?;
+        let document_top = Self::document_top(node, &element);
+        Some(Self {
+            element,
+            document_top,
+            scroll_top: node.scroll_top(),
+        })
+    }
+
+    fn restore(self, node: &HtmlElement) {
+        if !self.element.is_connected() {
+            return;
+        }
+        // 只测量锚点自身的位移，底部流式输出不会混入分页补偿。
+        // 写入绝对位置也避免与浏览器原生 scroll anchoring 重复补偿。
+        let delta = Self::document_top(node, &self.element) - self.document_top;
+        node.set_scroll_top(self.scroll_top + delta.round() as i32);
+    }
+
+    fn document_top(node: &HtmlElement, element: &web_sys::Element) -> f64 {
+        element.get_bounding_client_rect().top() - node.get_bounding_client_rect().top()
+            + f64::from(node.scroll_top())
+    }
+}
+
 #[component]
 pub fn AgentPanel(agent: Agent) -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
@@ -170,27 +204,31 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
             if conversation.history_loading.get_untracked() {
                 return;
             }
-            let Some(before) = conversation.oldest_message_id() else {
+            let Some((generation, before)) = conversation.history_request_token() else {
                 return;
             };
             conversation.history_loading.set(true);
             let scroll = conversation.scroll_node;
-            let (old_height, old_top) = scroll
-                .get()
-                .map(|node| (node.scroll_height(), node.scroll_top()))
-                .unwrap_or((0, 0));
             let conversation = conversation.clone();
             let agent_id = agent_id.clone();
             spawn_local(async move {
                 match api::get_history(&agent_id, before).await {
                     Ok(history) => {
-                        conversation.prepend_history(history);
-                        request_animation_frame(move |_| {
-                            if let Some(node) = scroll.get() {
-                                let delta = node.scroll_height() - old_height;
-                                node.set_scroll_top(old_top + delta);
+                        // 网络等待期间用户可能继续滚动，锚点必须在响应返回后、插入前测量。
+                        let position = scroll
+                            .get()
+                            .and_then(|node| HistoryScrollPosition::capture(&node, before));
+                        if conversation.prepend_history(generation, before, history) {
+                            if let Some(position) = position {
+                                request_animation_frame(move |_| {
+                                    if let Some(node) = scroll.get() {
+                                        position.restore(&node);
+                                    }
+                                    conversation.history_loading.set(false);
+                                });
+                                return;
                             }
-                        });
+                        }
                     }
                     Err(error) => app.toast(format!("历史加载失败：{error}"), true),
                 }
@@ -1126,11 +1164,23 @@ fn MessageCard(message: Arc<Message>, inbox: bool) -> impl IntoView {
         <MediaList medias=message.medias.clone() />
         {cut_in_error_view}
     };
+    let dom_message_id = message.id.to_string();
+    let dom_inbox = inbox.to_string();
     if message.message_type == MessageType::Cot {
-        view! { <details class=class><summary>"思考过程 · 点击展开"</summary>{content}</details> }
-            .into_any()
+        view! {
+            <details class=class data-message-id=dom_message_id data-inbox=dom_inbox>
+                <summary>"思考过程 · 点击展开"</summary>
+                {content}
+            </details>
+        }
+        .into_any()
     } else {
-        view! { <article class=class>{content}</article> }.into_any()
+        view! {
+            <article class=class data-message-id=dom_message_id data-inbox=dom_inbox>
+                {content}
+            </article>
+        }
+        .into_any()
     }
 }
 
