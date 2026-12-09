@@ -581,6 +581,10 @@ mod tests {
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
                     initial_tools: Set(serde_json::json!([])),
+                    cwd: Set(std::env::current_dir()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(true),
                     archived: Set(false),
@@ -659,7 +663,14 @@ mod tests {
     async fn child_command_queues_prompt_without_overriding_user_pause() {
         let system = System::new("sqlite::memory:").await.unwrap();
         insert_test_preset(&system).await;
-        let parent = system.create_agent("parent", "test preset").await.unwrap();
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let parent = system
+            .create_agent("parent", "test preset", &cwd)
+            .await
+            .unwrap();
         let child = system
             .create_child_agent(&parent.id, "child", "test preset")
             .await

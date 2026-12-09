@@ -6,8 +6,8 @@ use std::{path::Path, sync::Arc};
 use crate::{
     System,
     service::tool_store::{
-        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight, text_error,
-        text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight,
+        resolve_agent_path, text_error, text_result,
     },
 };
 
@@ -44,15 +44,20 @@ pub fn read_text() -> ToolDefinition {
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async(system, agent_id, parameters, cancel)))
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -81,11 +86,15 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
     if start > end {
         return text_error("参数 start 和 end 非法，start 不能大于 end");
     }
+    let resolved_path = match resolve_agent_path(&system, &agent_id, Some(Path::new(path))).await {
+        Ok(path) => path,
+        Err(error) => return text_error(error),
+    };
 
     let content = tokio::select! {
         biased;
         _ = cancel.cancelled() => return None,
-        result = tokio::fs::read_to_string(Path::new(path)) => {
+        result = tokio::fs::read_to_string(&resolved_path) => {
             match result {
                 Ok(content) => content,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

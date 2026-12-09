@@ -53,6 +53,9 @@ pub mod agent {
         /// Agent 创建时确定的有序 ToolSpec 快照。
         pub initial_tools: Json,
 
+        /// Agent 的工作目录绝对路径，创建时确定且不可修改；子 Agent 继承父 Agent。
+        pub cwd: String,
+
         /// 系统凭据名称，即真实 API Key 的 SHA-256 摘要。
         ///
         /// 同一 Key 的多个 Agent 共享一条系统凭据。

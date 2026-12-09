@@ -248,7 +248,10 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                         <h2>{move || current_agent.get().name}</h2>
                         <span class="archived-badge" hidden=move || !current_agent.get().archived>"已归档"</span>
                     </div>
-                    <p>{move || current_agent.get().model_id}</p>
+                    <p class="panel-meta-row">
+                        <span class="panel-model">{move || current_agent.get().model_id}</span>
+                        <span class="panel-cwd" title=move || current_agent.get().cwd hidden=move || current_agent.get().cwd.is_empty()>{move || current_agent.get().cwd}</span>
+                    </p>
                 </div>
                 <div class="panel-actions">
                     <InferenceStats agent=current_agent live_tps=conversation.live_tps />
@@ -1202,6 +1205,7 @@ mod tests {
             id: id.to_owned(),
             parent_id: parent_id.map(str::to_owned),
             name: id.to_owned(),
+            cwd: "C:\\project".to_owned(),
             provider_id: "provider".to_owned(),
             model_id: "model".to_owned(),
             format: Format::OpenAIChatCompletions,

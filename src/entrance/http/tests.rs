@@ -357,9 +357,39 @@ async fn every_system_interface_is_available_over_http() {
     assert_eq!(presets.as_array().unwrap().len(), 2);
     assert_eq!(presets[0]["description"], "updated through HTTP");
 
+    let cwd = std::env::current_dir()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let listing =
+        successful_json(&app, "/server/list-directory", Some(json!({ "path": cwd }))).await;
+    assert!(listing["current_path"].is_string());
+    assert!(listing["directories"].is_array());
+
+    let (status, body) = json_body(
+        post_with_request_id(
+            &app,
+            "/agent/create-agent",
+            "invalid-cwd-request",
+            json!({
+                "agent_name": "invalid cwd",
+                "agent_preset_name": "primary",
+                "cwd": "relative",
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unexpected response: {body}"
+    );
+
     let create = json!({
         "agent_name": "HTTP agent",
         "agent_preset_name": "primary",
+        "cwd": std::env::current_dir().unwrap().to_string_lossy(),
     });
     let agent = successful_json_with_request_id(
         &app,
@@ -369,6 +399,10 @@ async fn every_system_interface_is_available_over_http() {
     )
     .await;
     let agent_id = agent["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        agent["cwd"],
+        std::env::current_dir().unwrap().to_string_lossy().as_ref()
+    );
     assert_eq!(agent["cache_heartbeat_interval"], 5);
     assert_eq!(agent["cache_heartbeat_minimal_context"], 100);
     assert_eq!(agent["context_size"], 0);
@@ -722,6 +756,7 @@ async fn every_system_interface_is_available_over_http() {
         .unwrap();
     let expected_operations = [
         ("upsert-request", "upsert_agent_preset"),
+        ("invalid-cwd-request", "create_agent"),
         ("create-request", "create_agent"),
         ("config-request", "config_agent"),
         ("toggle-heartbeat-request", "toggle_cache_heartbeat"),

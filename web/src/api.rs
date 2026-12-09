@@ -11,7 +11,9 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_streams::ReadableStream;
 use web_sys::{AbortController, FormData, Headers, Request, RequestInit, Response};
 
-use crate::models::{Agent, AgentCommand, AgentPreset, AgentSnapshot, NetworkParameter, Provider};
+use crate::models::{
+    Agent, AgentCommand, AgentPreset, AgentSnapshot, DirectoryListing, NetworkParameter, Provider,
+};
 
 const MAX_SSE_BUFFER_SIZE: usize = 16 * 1024 * 1024;
 
@@ -212,10 +214,23 @@ pub async fn get_history(
     .await
 }
 
-pub async fn create_agent(name: &str, preset: &str) -> Result<Agent, ApiError> {
+pub async fn create_agent(name: &str, preset: &str, cwd: &str) -> Result<Agent, ApiError> {
     post_mutation(
         "/agent/create-agent",
-        &serde_json::json!({ "agent_name": name, "agent_preset_name": preset }),
+        &serde_json::json!({
+            "agent_name": name,
+            "agent_preset_name": preset,
+            "cwd": cwd,
+        }),
+    )
+    .await
+}
+
+/// 只读目录浏览；`path` 为 `None` 时从虚拟根（Windows 盘符列表 / 其他平台 `/`）开始。
+pub async fn list_directory(path: Option<&str>) -> Result<DirectoryListing, ApiError> {
+    post_json(
+        "/server/list-directory",
+        &serde_json::json!({ "path": path }),
     )
     .await
 }

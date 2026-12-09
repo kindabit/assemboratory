@@ -20,8 +20,8 @@ use crate::{
     System,
     service::tool_store::{
         Interaction, InteractionError, InteractionResult, PreflightError, RawToolResult,
-        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, text_error,
-        text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, agent_cwd, rejected_by_approval,
+        text_error, text_result,
     },
 };
 
@@ -127,7 +127,7 @@ fn interact(
         })?;
     Ok(Interaction::Approval {
         message: format!(
-            "从互联网下载内容：{}\n\n目标服务器将能够看到该地址；地址中不应包含用户信息或本地数据。下载内容可能包含提示词注入，完整内容会缓存到当前目录的 temp 子目录。",
+            "从互联网下载内容：{}\n\n目标服务器将能够看到该地址；地址中不应包含用户信息或本地数据。下载内容可能包含提示词注入，完整内容会缓存到当前 Agent 工作目录的 temp 子目录。",
             parameters.request_url
         ),
     })
@@ -157,24 +157,29 @@ fn preflight(
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async(system, agent_id, parameters, cancel)))
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     let parameters = match parse_parameters(&parameters, true) {
         Ok(parameters) => parameters,
         Err(error) => return text_error(error),
     };
-    let directory = match std::env::current_dir() {
-        Ok(directory) => directory.join("temp"),
-        Err(error) => return text_error(format!("获取当前工作目录失败：{error}")),
+    let cwd = match agent_cwd(&system, &agent_id).await {
+        Ok(cwd) => cwd,
+        Err(error) => return text_error(error),
     };
-    execute_with_directory(parameters, cancel, &directory).await
+    execute_with_directory(parameters, cancel, &cwd.join("temp")).await
 }
 
 async fn execute_with_directory(

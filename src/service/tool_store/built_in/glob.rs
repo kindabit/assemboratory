@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -6,14 +10,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight, text_error,
-        text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight,
+        resolve_agent_path, text_error, text_result,
     },
 };
 
 use super::search::{
     DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, PathPattern, SEARCH_TIMEOUT_NOTE, parse_limit,
-    resolve_path, run_blocking_search, walk,
+    run_blocking_search, walk,
 };
 
 pub fn glob() -> ToolDefinition {
@@ -52,12 +56,14 @@ pub fn glob() -> ToolDefinition {
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async_with_agent(
+        system, agent_id, parameters, cancel,
+    )))
 }
 
 struct GlobParameters {
@@ -94,7 +100,12 @@ fn parse_parameters(parameters: &Value) -> Result<GlobParameters, String> {
     })
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async_with_agent(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -110,7 +121,7 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         Ok(pattern) => pattern,
         Err(error) => return text_error(format!("参数 pattern 非法，{error}")),
     };
-    let root = match resolve_path(path.as_deref()) {
+    let root = match resolve_agent_path(&system, &agent_id, path.as_deref().map(Path::new)).await {
         Ok(root) => root,
         Err(error) => return text_error(error),
     };
@@ -198,6 +209,12 @@ fn render_files(mut files: Vec<PathBuf>, limit: usize, timed_out: bool) -> Strin
         output.push_str(SEARCH_TIMEOUT_NOTE);
     }
     output
+}
+
+#[cfg(test)]
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    exec_async_with_agent(system, "test-agent".to_owned(), parameters, cancel).await
 }
 
 #[cfg(test)]

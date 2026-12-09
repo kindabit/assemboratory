@@ -7,6 +7,7 @@ pub mod listen_agent_event;
 pub mod listen_server_event;
 pub mod message_agent;
 pub mod provider;
+pub mod server_directory;
 pub mod tool_interaction;
 
 use std::sync::{Arc, OnceLock};
@@ -524,6 +525,10 @@ mod tests {
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
                     initial_tools: Set(serde_json::json!([])),
+                    cwd: Set(std::env::current_dir()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),

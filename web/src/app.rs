@@ -511,6 +511,7 @@ mod tests {
             id: id.to_owned(),
             parent_id: parent_id.map(str::to_owned),
             name: id.to_owned(),
+            cwd: "C:\\project".to_owned(),
             provider_id: "provider".to_owned(),
             model_id: "model".to_owned(),
             format: Format::OpenAIChatCompletions,

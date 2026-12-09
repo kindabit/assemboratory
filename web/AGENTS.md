@@ -70,6 +70,12 @@ cargo run --release
 
 后端会从 `web/dist` 托管静态文件，直接访问 <http://127.0.0.1:4000>。
 
+## Agent 工作目录
+
+新建根 Agent 时必须通过内联目录选择器选择服务端工作目录 `cwd`，创建后不可修改；子 Agent 在服务端继承父 Agent 的目录。目录选择器从文件系统根开始，Windows 虚拟根展示盘符，不支持手动输入或创建目录。浏览使用只读接口 `POST /server/list-directory`，`path=null` 表示平台根目录，响应中的 `can_go_up` 区分 Windows 盘符根与虚拟根。已选目录和正在浏览的目录是独立状态，只有点击“选择当前目录”才会更新待提交的 `cwd`。
+
+文件工具的相对路径、搜索工具的缺省路径、Shell 初始目录以及 `web_fetch` 的 `temp` 缓存目录均以 Agent 的 `cwd` 为基准；该值同时写入创建时的系统提示词。配置弹窗和分屏标题只读展示 `cwd`，配置更新接口不接受该字段。
+
 ## 编辑器行为
 
 - 默认 `Enter` 换行、`Ctrl + Enter` 发送；可切换为 `Enter` 发送、`Shift + Enter` 换行。

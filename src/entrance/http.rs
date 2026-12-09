@@ -9,6 +9,7 @@ mod listen_server_event;
 mod message_agent;
 mod provider;
 mod resolve_tool_interaction;
+mod server_directory;
 mod user_message_cut_in;
 
 #[cfg(test)]
@@ -131,6 +132,10 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
         .route(
             "/agent/list-agents",
             post(listen_server_event::list_agents::list_agents),
+        )
+        .route(
+            "/server/list-directory",
+            post(server_directory::list_server_directory),
         )
         .route(
             "/blob/get-media/{media_id}",

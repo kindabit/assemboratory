@@ -1,4 +1,7 @@
-use std::panic::AssertUnwindSafe;
+use std::{
+    panic::AssertUnwindSafe,
+    path::{Path, PathBuf},
+};
 
 use futures_util::{FutureExt, future::BoxFuture};
 use serde_json::Value;
@@ -18,6 +21,27 @@ pub(crate) fn text_result(text: impl Into<String>) -> ToolExecResult {
 
 pub(crate) fn text_error(text: impl Into<String>) -> ToolExecResult {
     Some(Err(text.into()))
+}
+
+pub(crate) async fn agent_cwd(system: &System, agent_id: &str) -> Result<PathBuf, String> {
+    system
+        .get_agent_cwd(agent_id)
+        .await
+        .map_err(|error| format!("获取 Agent 工作目录失败：{error}"))
+}
+
+/// 解析工具自行提取的路径，不假设工具参数的名称或 JSON 结构。
+/// None 表示 Agent 工作目录本身；绝对路径不需要读取 Agent 配置。
+pub(crate) async fn resolve_agent_path(
+    system: &System,
+    agent_id: &str,
+    path: Option<&Path>,
+) -> Result<PathBuf, String> {
+    match path {
+        Some(path) if path.is_absolute() => Ok(path.to_path_buf()),
+        Some(path) => Ok(agent_cwd(system, agent_id).await?.join(path)),
+        None => agent_cwd(system, agent_id).await,
+    }
 }
 
 fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -81,4 +105,34 @@ pub(crate) fn catch_tool_panic(
             Err(payload) => text_error(format!("发生 panic：{}", panic_payload_to_string(payload))),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn absolute_paths_do_not_read_the_agent_cwd() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        let absolute = if cfg!(windows) {
+            "C:\\absolute"
+        } else {
+            "/absolute"
+        };
+        let resolved = resolve_agent_path(&system, "missing-agent", Some(Path::new(absolute)))
+            .await
+            .unwrap();
+        assert_eq!(resolved, Path::new(absolute));
+    }
+
+    #[tokio::test]
+    async fn relative_and_default_paths_require_the_agent_cwd() {
+        let system = System::new("sqlite::memory:").await.unwrap();
+        for path in [Some(Path::new("relative.txt")), None] {
+            let error = resolve_agent_path(&system, "missing-agent", path)
+                .await
+                .unwrap_err();
+            assert!(error.contains("missing-agent"), "{error}");
+        }
+    }
 }

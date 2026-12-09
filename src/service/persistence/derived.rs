@@ -15,6 +15,7 @@ pub struct AgentSanitized {
     pub id: String,
     pub parent_id: Option<String>,
     pub name: String,
+    pub cwd: String,
     pub provider_id: String,
     pub model_id: String,
     pub format: Format,
@@ -45,6 +46,7 @@ impl From<entity::agent::Model> for AgentSanitized {
             id: model.id,
             parent_id: model.parent_id,
             name: model.name,
+            cwd: model.cwd,
             provider_id: model.provider_id,
             model_id: model.model_id,
             format: Format::from_string(&model.format)

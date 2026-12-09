@@ -13,13 +13,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight, text_error,
-        text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction, no_preflight,
+        resolve_agent_path, text_error, text_result,
     },
 };
 
 use super::search::{
-    DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, PathPattern, SEARCH_TIMEOUT, parse_limit, resolve_path,
+    DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, PathPattern, SEARCH_TIMEOUT, parse_limit,
     run_blocking_search, walk,
 };
 
@@ -77,12 +77,14 @@ pub fn grep() -> ToolDefinition {
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async_with_agent(
+        system, agent_id, parameters, cancel,
+    )))
 }
 
 struct GrepParameters {
@@ -146,7 +148,12 @@ fn optional_bool(
     }
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async_with_agent(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -165,7 +172,13 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         },
         None => None,
     };
-    let root = match resolve_path(parameters.path.as_deref()) {
+    let root = match resolve_agent_path(
+        &system,
+        &agent_id,
+        parameters.path.as_deref().map(Path::new),
+    )
+    .await
+    {
         Ok(root) => root,
         Err(error) => return text_error(error),
     };
@@ -470,6 +483,12 @@ fn render_matches(mut matches: Vec<GrepMatch>, limit: usize, timed_out: bool) ->
         output.push_str(&format!("\n{}: {}", found.line, found.text));
     }
     output
+}
+
+#[cfg(test)]
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    exec_async_with_agent(system, "test-agent".to_owned(), parameters, cancel).await
 }
 
 #[cfg(test)]

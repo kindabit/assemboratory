@@ -82,20 +82,17 @@ fn fill_tool_template(
     )
 }
 
-pub fn fill_system_prompt(agent_name: &str, input_modalities: &[Modality]) -> String {
-    let cwd = std::env::current_dir()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|error| format!("未知（获取工作目录失败：{error}）"));
+pub fn fill_system_prompt(agent_name: &str, input_modalities: &[Modality], cwd: &str) -> String {
     let os_version_arch = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
     let input_modalities = fill_input_modalities(input_modalities);
     render_template(
         include_str!("./prompt/system.md"),
         &[
-            ("${cwd}", &cwd),
+            ("${cwd}", cwd),
             ("${os_version_arch}", &os_version_arch),
             ("${name}", &single_line(agent_name)),
             ("${input_modalities}", &input_modalities),
-            ("${tool_receipt}", &fill_tool_receipt())
+            ("${tool_receipt}", &fill_tool_receipt()),
         ],
     )
 }
@@ -207,8 +204,9 @@ mod tests {
 
     #[test]
     fn fills_system_prompt_environment() {
-        let prompt = fill_system_prompt("agent", &[Modality::Text]);
+        let prompt = fill_system_prompt("agent", &[Modality::Text], "/agent/workdir");
         assert!(prompt.contains("你的名称是“agent”"));
+        assert!(prompt.contains("你当前的工作目录绝对路径为 /agent/workdir"));
         assert!(!prompt.contains("${name}"));
         assert!(!prompt.contains("${cwd}"));
         assert!(!prompt.contains("${os_version_arch}"));
@@ -218,7 +216,7 @@ mod tests {
     #[test]
     fn describes_text_only_input_modalities() {
         for input_modalities in [&[][..], &[Modality::Text][..]] {
-            let prompt = fill_system_prompt("agent", input_modalities);
+            let prompt = fill_system_prompt("agent", input_modalities, "/agent/workdir");
             assert!(prompt.contains(
                 "你能接受的输入模态有限，你只能理解文本，不能理解图片、视频或者音频等多媒体文件"
             ));
@@ -238,6 +236,7 @@ mod tests {
                 Modality::Video,
                 Modality::Image,
             ],
+            "/agent/workdir",
         ));
         assert!(prompt.contains("你能接受多种输入模态，除了文本以外，你还能理解图片、视频、音频"));
         assert!(!prompt.contains("你只能理解文本"));
@@ -245,6 +244,7 @@ mod tests {
         let prompt = without_whitespace(fill_system_prompt(
             "agent",
             &[Modality::Text, Modality::Audio],
+            "/agent/workdir",
         ));
         assert!(prompt.contains("你能接受多种输入模态，除了文本以外，你还能理解音频"));
     }

@@ -45,6 +45,7 @@ src/
         listen_server_event.rs # 监听服务器事件、获取 Agent 列表
         message_agent.rs # 向 Agent 发送消息与启动 Actor
         provider.rs # Provider 元数据获取
+        server_directory.rs # 服务端根目录、盘符与直接子目录的只读浏览
         tool_interaction.rs # 工具交互的结算与查询
     entrance.rs
     lib.rs

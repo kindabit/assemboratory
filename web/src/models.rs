@@ -131,6 +131,8 @@ pub struct Agent {
     #[serde(default)]
     pub parent_id: Option<String>,
     pub name: String,
+    /// 创建时确定的工作目录；创建后不可修改。
+    pub cwd: String,
     pub provider_id: String,
     pub model_id: String,
     pub format: Format,
@@ -156,6 +158,24 @@ pub struct Agent {
     pub actor_state: ActorState,
     pub error: Option<String>,
     pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// `current_path` 为 `None` 表示虚拟根：Windows 下列出盘符，其他平台从 `/` 开始。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectoryListing {
+    pub current_path: Option<String>,
+    /// 请求上一级时回传的值。Windows 盘符根没有实际父路径，但仍可通过
+    /// `parent_path=None` 返回虚拟根；是否可向上只由 `can_go_up` 判断。
+    pub parent_path: Option<String>,
+    /// Windows 盘符根为 true，虚拟根本身为 false。
+    pub can_go_up: bool,
+    pub directories: Vec<DirectoryEntry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -583,6 +603,32 @@ mod tests {
         }]))
         .unwrap();
         assert_eq!(providers[0].models[0].context_limit, 1_048_576);
+    }
+
+    #[test]
+    fn directory_listing_matches_virtual_and_drive_roots() {
+        let virtual_root: DirectoryListing = serde_json::from_value(json!({
+            "current_path": null,
+            "parent_path": null,
+            "can_go_up": false,
+            "directories": [{ "name": "C:\\", "path": "C:\\" }]
+        }))
+        .unwrap();
+        assert_eq!(virtual_root.current_path, None);
+        assert!(!virtual_root.can_go_up);
+        assert_eq!(virtual_root.directories[0].name, "C:\\");
+
+        let drive_root: DirectoryListing = serde_json::from_value(json!({
+            "current_path": "C:\\",
+            "parent_path": null,
+            "can_go_up": true,
+            "directories": []
+        }))
+        .unwrap();
+        assert_eq!(drive_root.current_path.as_deref(), Some("C:\\"));
+        assert_eq!(drive_root.parent_path, None);
+        assert!(drive_root.can_go_up);
+        assert!(drive_root.directories.is_empty());
     }
 
     #[test]

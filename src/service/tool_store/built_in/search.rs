@@ -1,7 +1,7 @@
 //! grep 与 glob 共用的文件遍历、glob 匹配和阻塞搜索调度工具
 
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -89,15 +89,6 @@ pub(super) fn walk(root: &Path) -> ignore::Walk {
             entry.depth() == 0 || entry.file_name() != std::ffi::OsStr::new(".git")
         })
         .build()
-}
-
-/// 解析 path 参数并转换为绝对路径，省略时使用当前工作目录
-pub(super) fn resolve_path(path: Option<&str>) -> Result<PathBuf, String> {
-    match path {
-        Some(path) => std::path::absolute(Path::new(path))
-            .map_err(|error| format!("解析路径{path}失败：{error}")),
-        None => std::env::current_dir().map_err(|error| format!("获取当前工作目录失败：{error}")),
-    }
 }
 
 /// 在 Future 被 drop 时取消内部搜索令牌

@@ -3,7 +3,9 @@ use leptos::{html, prelude::*, task::spawn_local};
 use crate::{
     api,
     app::{AppState, Modal},
-    models::{Agent, AgentPreset, Format, Model, NetworkParameter, Preset, Provider},
+    models::{
+        Agent, AgentPreset, DirectoryListing, Format, Model, NetworkParameter, Preset, Provider,
+    },
     settings::{EditorSettings, SendMode, TabMode},
 };
 
@@ -653,6 +655,101 @@ fn PresetForm(existing: Option<AgentPreset>) -> impl IntoView {
 }
 
 #[component]
+fn DirectoryBrowser(selected_cwd: RwSignal<Option<String>>) -> impl IntoView {
+    let current_path = RwSignal::new(Option::<String>::None);
+    let listing = RwSignal::new(Option::<DirectoryListing>::None);
+    let loading = RwSignal::new(false);
+    let error = RwSignal::new(Option::<String>::None);
+    let generation = RwSignal::new(0_u64);
+    let requested_path = RwSignal::new(Option::<String>::None);
+
+    // 只接受最后一次浏览请求的响应，避免快速点击目录时旧响应覆盖新目录。
+    let load = move |path: Option<String>| {
+        requested_path.set(path.clone());
+        let current_generation = generation.get_untracked().wrapping_add(1);
+        generation.set(current_generation);
+        loading.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let response = api::list_directory(path.as_deref()).await;
+            if generation.get_untracked() != current_generation {
+                return;
+            }
+            loading.set(false);
+            match response {
+                Ok(response) => {
+                    current_path.set(response.current_path.clone());
+                    listing.set(Some(response));
+                }
+                Err(api_error) => error.set(Some(api_error.to_string())),
+            }
+        });
+    };
+
+    // 始终从虚拟根开始：Windows 显示盘符，其他平台从 `/` 开始。
+    load(None);
+
+    let can_go_up =
+        move || listing.with(|listing| listing.as_ref().is_some_and(|listing| listing.can_go_up));
+    let has_current = move || current_path.get().is_some();
+    let is_empty = move || {
+        listing.with(|listing| {
+            listing
+                .as_ref()
+                .is_some_and(|listing| listing.directories.is_empty())
+        })
+    };
+    view! {
+        <div class="directory-browser">
+            <div class="directory-browser-toolbar">
+                <code class="directory-current" title=move || current_path.get().unwrap_or_else(|| "根目录".to_owned())>
+                    {move || current_path.get().unwrap_or_else(|| "选择磁盘或目录".to_owned())}
+                </code>
+                <button type="button" class="button ghost small" disabled=move || loading.get() || !can_go_up() on:click=move |_| {
+                    let parent = listing.get_untracked().and_then(|listing| listing.parent_path);
+                    load(parent);
+                }>"上级"</button>
+                <button type="button" class="button primary small" disabled=move || loading.get() || !has_current() on:click=move |_| {
+                    if let Some(path) = current_path.get_untracked() {
+                        selected_cwd.set(Some(path));
+                    }
+                }>"选择当前目录"</button>
+            </div>
+            <div class="directory-selected">
+                <span>"已选工作目录"</span>
+                <code title=move || selected_cwd.get().unwrap_or_else(|| "尚未选择".to_owned())>
+                    {move || selected_cwd.get().unwrap_or_else(|| "尚未选择".to_owned())}
+                </code>
+            </div>
+            <div class="directory-list" hidden=move || loading.get() && listing.get().is_none()>
+                <For
+                    each=move || listing.get().map(|listing| listing.directories).unwrap_or_default()
+                    key=|entry| entry.path.clone()
+                    children=move |entry| {
+                        let path = entry.path.clone();
+                        let load = load;
+                        view! {
+                            <button type="button" class="directory-entry" on:click=move |_| load(Some(path.clone()))>
+                                <span class="directory-entry-icon" aria_hidden="true">"▸"</span>
+                                <span class="directory-entry-name">{entry.name}</span>
+                            </button>
+                        }
+                    }
+                />
+            </div>
+            <p class="directory-status" hidden=move || !loading.get()>"正在读取目录…"</p>
+            <div class="directory-error" hidden=move || error.get().is_none()>
+                <span>{move || error.get().unwrap_or_default()}</span>
+                <button type="button" class="button ghost small" on:click=move |_| load(requested_path.get_untracked())>"重试"</button>
+            </div>
+            <p class="list-empty directory-empty" hidden=move || loading.get() || error.get().is_some() || !is_empty()>
+                {move || if has_current() { "此目录下没有子目录。" } else { "没有可用的磁盘。" }}
+            </p>
+        </div>
+    }
+}
+
+#[component]
 fn CreateAgentDialog() -> impl IntoView {
     let app = use_context::<AppState>().expect("AppState context");
     let name = RwSignal::new(String::new());
@@ -663,6 +760,7 @@ fn CreateAgentDialog() -> impl IntoView {
             .map(|preset| preset.name.clone())
             .unwrap_or_default(),
     );
+    let cwd = RwSignal::new(Option::<String>::None);
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     Effect::new(move |_| {
@@ -675,10 +773,16 @@ fn CreateAgentDialog() -> impl IntoView {
     let close = move || app.modal.set(None);
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
+        let Some(cwd_value) = cwd.get_untracked() else {
+            error.set(Some("必须选择一个工作目录".to_owned()));
+            return;
+        };
         saving.set(true);
         error.set(None);
         spawn_local(async move {
-            match api::create_agent(&name.get_untracked(), &preset.get_untracked()).await {
+            match api::create_agent(&name.get_untracked(), &preset.get_untracked(), &cwd_value)
+                .await
+            {
                 Ok(agent) => {
                     app.upsert_agent(agent.clone());
                     app.open_agent(agent.id);
@@ -694,9 +798,10 @@ fn CreateAgentDialog() -> impl IntoView {
             <form on:submit=save>
                 <label class="field full"><span>"名称"</span><input autofocus prop:value=move || name.get() placeholder="例如：代码审查" on:input=move |event| name.set(event_target_value(&event)) /></label>
                 <label class="field full"><span>"Agent 预设"</span><select prop:value=move || preset.get() on:change=move |event| preset.set(select_target_value(&event))><For each=move || app.presets.get() key=|preset| preset.name.clone() children=move |preset| view! { <option value=preset.name.clone()>{preset.name.clone()}</option> } /></select></label>
+                <div class="field full directory-field"><span>"工作目录（必选，创建后不可修改）"</span><DirectoryBrowser selected_cwd=cwd /></div>
                 <div class="list-empty" hidden=move || !app.presets.with(|presets| presets.is_empty())>"请先创建一个 Agent 预设。"</div>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
-                <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get() || preset.with(|value| value.is_empty())>{move || if saving.get() { "创建中…" } else { "创建并打开" }}</button></div>
+                <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get() || preset.with(|value| value.is_empty()) || cwd.with(|value| value.is_none())>{move || if saving.get() { "创建中…" } else { "创建并打开" }}</button></div>
             </form>
         </Dialog>
     }
@@ -723,6 +828,7 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let agent_name = agent.name.clone();
+    let agent_cwd = agent.cwd.clone();
     let close = move || app.modal.set(None);
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -784,6 +890,7 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
         <Dialog title="配置 Agent" subtitle="仅允许配置离线且未归档的 Agent" on_close=close>
             <form on:submit=save>
                 <div class="config-agent-name">"正在配置 "<strong>{agent_name}</strong></div>
+                <div class="config-agent-cwd"><span>"工作目录（创建后不可修改）"</span><code title=agent_cwd.clone()>{agent_cwd.clone()}</code></div>
                 <ProviderModelFields provider_id model_id format preset network retry cache_heartbeat />
                 <label class="field full key-field"><span>"更新 API Key（留空则保留）"</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>

@@ -90,6 +90,10 @@ async fn system_with_agent(agent_id: &str) -> System {
                 last_cache_heartbeat_time: Set(None),
                 max_cache_heartbeat_time: Set(None),
                 initial_tools: Set(serde_json::json!([])),
+                cwd: Set(std::env::current_dir()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),

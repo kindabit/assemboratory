@@ -7,8 +7,8 @@ use crate::{
     System,
     service::tool_store::{
         Interaction, InteractionError, InteractionResult, PreflightError, RawToolResult,
-        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, text_error,
-        text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, resolve_agent_path,
+        text_error, text_result,
     },
 };
 
@@ -168,15 +168,22 @@ fn preflight(
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async_with_agent(
+        system, agent_id, parameters, cancel,
+    )))
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async_with_agent(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -184,12 +191,16 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         Ok(parameters) => parameters,
         Err(error) => return text_error(error),
     };
-    let path = Path::new(&parameters.path);
+    let path = match resolve_agent_path(&system, &agent_id, Some(Path::new(&parameters.path))).await
+    {
+        Ok(path) => path,
+        Err(error) => return text_error(error),
+    };
 
     let metadata = tokio::select! {
         biased;
         _ = cancel.cancelled() => return None,
-        result = tokio::fs::metadata(path) => match result {
+        result = tokio::fs::metadata(&path) => match result {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 return text_error(format!("文件{}不存在", parameters.path));
@@ -209,7 +220,7 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
     let content = tokio::select! {
         biased;
         _ = cancel.cancelled() => return None,
-        result = tokio::fs::read_to_string(path) => match result {
+        result = tokio::fs::read_to_string(&path) => match result {
             Ok(content) => content,
             Err(error) if error.kind() == ErrorKind::InvalidData => {
                 return text_error(format!(
@@ -268,7 +279,7 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         output.push('\u{feff}');
     }
     output.push_str(&replaced);
-    if let Err(error) = tokio::fs::write(path, output.as_bytes()).await {
+    if let Err(error) = tokio::fs::write(&path, output.as_bytes()).await {
         return text_error(format!("写入文件{}失败：{error}", parameters.path));
     }
     text_result(format!(
@@ -285,6 +296,12 @@ fn to_file_line_endings(text: &str, crlf: bool) -> String {
     } else {
         normalized
     }
+}
+
+#[cfg(test)]
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    exec_async_with_agent(system, "test-agent".to_owned(), parameters, cancel).await
 }
 
 #[cfg(test)]

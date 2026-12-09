@@ -4,6 +4,8 @@
 //! 运行中： actor_running=true & actor_state!=NoActor & archived=false
 //! 归档后： actor_running=false & actor_state=NoActor & archived=true
 
+use std::path::{Path, PathBuf};
+
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
@@ -58,6 +60,37 @@ async fn has_active_async_tool(
     Ok(active.is_some())
 }
 
+async fn validate_new_cwd(cwd: &str) -> Result<String, CreateAgentError> {
+    if cwd.trim().is_empty() {
+        return Err(CreateAgentError::EmptyWorkingDirectory);
+    }
+    if cwd.chars().any(char::is_control) {
+        return Err(
+            CreateAgentError::WorkingDirectoryContainsControlCharacters {
+                cwd: cwd.to_owned(),
+            },
+        );
+    }
+    let path = Path::new(cwd);
+    if !path.is_absolute() {
+        return Err(CreateAgentError::WorkingDirectoryNotAbsolute {
+            cwd: cwd.to_owned(),
+        });
+    }
+    let metadata = tokio::fs::metadata(path).await.map_err(|source| {
+        CreateAgentError::FailToInspectWorkingDirectory {
+            cwd: cwd.to_owned(),
+            source,
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(CreateAgentError::WorkingDirectoryNotDirectory {
+            cwd: cwd.to_owned(),
+        });
+    }
+    Ok(cwd.to_owned())
+}
+
 #[derive(Deserialize)]
 pub struct ConfigAgentParameter {
     pub provider_id: String,
@@ -80,16 +113,17 @@ pub struct ConfigAgentParameter {
 }
 
 impl System {
-    /// 使用指定 Agent Preset 创建根 Agent 并设置系统提示词。
+    /// 使用指定 Agent Preset 和工作目录创建根 Agent 并设置系统提示词。
     ///
     /// agent_name 和 agent_preset_name 会先 trim ，且不能为空。
-    /// agent_name 在闭邻域内不能重复
+    /// agent_name 在闭邻域内不能重复。cwd 必须是已存在目录的绝对路径，创建后不可修改。
     pub async fn create_agent(
         &self,
         agent_name: &str,
         agent_preset_name: &str,
+        cwd: &str,
     ) -> Result<AgentSanitized, CreateAgentError> {
-        self.create_agent_with_parent(None, agent_name, agent_preset_name)
+        self.create_agent_with_parent(None, agent_name, agent_preset_name, Some(cwd))
             .await
     }
 
@@ -100,7 +134,7 @@ impl System {
         agent_name: &str,
         agent_preset_name: &str,
     ) -> Result<AgentSanitized, CreateAgentError> {
-        self.create_agent_with_parent(Some(parent_agent_id), agent_name, agent_preset_name)
+        self.create_agent_with_parent(Some(parent_agent_id), agent_name, agent_preset_name, None)
             .await
     }
 
@@ -109,6 +143,7 @@ impl System {
         parent_agent_id: Option<&str>,
         agent_name: &str,
         agent_preset_name: &str,
+        requested_cwd: Option<&str>,
     ) -> Result<AgentSanitized, CreateAgentError> {
         let agent_name = agent_name.trim();
         if agent_name.is_empty() {
@@ -121,6 +156,11 @@ impl System {
         if agent_preset_name.is_empty() {
             return Err(CreateAgentError::EmptyAgentPresetName);
         }
+        let requested_cwd = match requested_cwd {
+            Some(cwd) => Some(validate_new_cwd(cwd).await?),
+            None => None,
+        };
+        debug_assert_eq!(parent_agent_id.is_none(), requested_cwd.is_some());
 
         // ServerEventHub 同时串行化根 Agent 与子 Agent 的创建，避免并发创建绕过重名校验。
         // 子 Agent 创建还锁定父 Agent，防止父 Agent 在创建过程中被删除。
@@ -147,7 +187,7 @@ impl System {
             .persistence
             .transaction(async |transaction| {
                 let agents = entity::agent::Entity::find().all(transaction).await?;
-                if let Some(parent_agent_id) = &parent_agent_id {
+                let cwd = if let Some(parent_agent_id) = &parent_agent_id {
                     let parent = agents
                         .iter()
                         .find(|agent| &agent.id == parent_agent_id)
@@ -166,6 +206,7 @@ impl System {
                             name: agent_name.clone(),
                         });
                     }
+                    parent.cwd.clone()
                 } else {
                     // 新根 Agent 会进入每个根 Agent 的闭邻域，因此也不能与任何根 Agent 的
                     // 直接子级重名，否则那个根 Agent 的平级集合和下级集合会相交。
@@ -186,7 +227,10 @@ impl System {
                             name: agent_name.clone(),
                         });
                     }
-                }
+                    requested_cwd
+                        .clone()
+                        .expect("root Agent creation must provide a working directory")
+                };
 
                 let preset = entity::agent_preset::Entity::find_by_id(agent_preset_name.as_str())
                     .one(transaction)
@@ -220,6 +264,7 @@ impl System {
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
                     initial_tools: Set(initial_tools),
+                    cwd: Set(cwd),
                     key_ref: Set(preset.key_ref),
                     actor_running: Set(false),
                     archived: Set(false),
@@ -238,6 +283,7 @@ impl System {
                     text: Set(Some(crate::service::prompt::fill_system_prompt(
                         &model.name,
                         input_modalities,
+                        &model.cwd,
                     ))),
                     tool_call_id: Set(None),
                     tool_name: Set(None),
@@ -265,6 +311,28 @@ impl System {
             agent: model.clone().into(),
         });
         Ok(model.into())
+    }
+
+    /// 读取 Agent 创建时确定的工作目录。该值不可通过配置接口修改。
+    pub async fn get_agent_cwd(&self, agent_id: &str) -> Result<PathBuf, GetAgentCwdError> {
+        let agent_id = agent_id.to_owned();
+        self.persistence
+            .transaction(async |transaction| {
+                let model = entity::agent::Entity::find_by_id(agent_id.as_str())
+                    .one(transaction)
+                    .await?
+                    .ok_or_else(|| GetAgentCwdError::AgentNotFound {
+                        agent_id: agent_id.clone(),
+                    })?;
+                Ok(PathBuf::from(model.cwd))
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    GetAgentCwdError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })
     }
 
     /// 查询指定 Agent 的闭邻域：直接上级、自身、全部平级和全部直接下级。
@@ -866,6 +934,20 @@ impl System {
 
 #[derive(Error, Debug)]
 pub enum CreateAgentError {
+    #[error("working directory must not be empty")]
+    EmptyWorkingDirectory,
+    #[error("working directory must not contain control characters: {cwd:?}")]
+    WorkingDirectoryContainsControlCharacters { cwd: String },
+    #[error("working directory must be an absolute path: {cwd}")]
+    WorkingDirectoryNotAbsolute { cwd: String },
+    #[error("failed to inspect working directory {cwd}: {source}")]
+    FailToInspectWorkingDirectory {
+        cwd: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("working directory is not a directory: {cwd}")]
+    WorkingDirectoryNotDirectory { cwd: String },
     #[error("agent name must not be empty")]
     EmptyAgentName,
     #[error("agent name must not contain line breaks")]
@@ -886,6 +968,14 @@ pub enum CreateAgentError {
     FailToCreateAgentEventTopic(#[from] CreateTopicError),
     #[error(transparent)]
     FailToCreateAgentCommandQueue(#[from] CreateQueueError),
+}
+
+#[derive(Error, Debug)]
+pub enum GetAgentCwdError {
+    #[error("agent {agent_id} does not exist")]
+    AgentNotFound { agent_id: String },
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
 }
 
 #[derive(Error, Debug)]
@@ -1073,6 +1163,10 @@ mod tests {
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
                     initial_tools: Set(serde_json::json!([])),
+                    cwd: Set(std::env::current_dir()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()),
                     key_ref: Set("shared key".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),
@@ -1154,19 +1248,32 @@ mod tests {
         insert_shared_key_preset(&system).await;
 
         assert!(matches!(
-            system.create_agent(" \t", "shared key preset").await,
+            system
+                .create_agent(
+                    " \t",
+                    "shared key preset",
+                    directory.path().to_str().unwrap()
+                )
+                .await,
             Err(CreateAgentError::EmptyAgentName)
         ));
         assert!(matches!(
-            system.create_agent("agent", " \n").await,
+            system
+                .create_agent("agent", " \n", directory.path().to_str().unwrap())
+                .await,
             Err(CreateAgentError::EmptyAgentPresetName)
         ));
 
         let created = system
-            .create_agent("  agent  ", "  shared key preset  ")
+            .create_agent(
+                "  agent  ",
+                "  shared key preset  ",
+                directory.path().to_str().unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(created.name, "agent");
+        assert_eq!(created.cwd, directory.path().to_string_lossy());
         assert_eq!(created.network_error_retry, 1);
         assert_eq!(created.server_error_retry, 2);
         assert_eq!(created.malformed_output_retry, 3);
@@ -1178,7 +1285,69 @@ mod tests {
         assert_eq!(created.initial_tools, expected_tools);
         assert_eq!(created.last_inference_request_time, None);
         assert_eq!(created.last_cache_heartbeat_time, None);
+        assert_eq!(
+            system.get_agent_cwd(&created.id).await.unwrap(),
+            directory.path()
+        );
+        assert_eq!(
+            crate::service::tool_store::resolve_agent_path(
+                &system,
+                &created.id,
+                Some(std::path::Path::new("nested/file.rs")),
+            )
+            .await
+            .unwrap(),
+            directory.path().join("nested/file.rs")
+        );
+        assert_eq!(
+            crate::service::tool_store::resolve_agent_path(&system, &created.id, None)
+                .await
+                .unwrap(),
+            directory.path()
+        );
         assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
+    }
+
+    #[tokio::test]
+    async fn create_agent_requires_an_existing_absolute_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_shared_key_preset(&system).await;
+        let file = directory.path().join("file.txt");
+        tokio::fs::write(&file, "content").await.unwrap();
+
+        assert!(matches!(
+            system.create_agent("agent", "shared key preset", " ").await,
+            Err(CreateAgentError::EmptyWorkingDirectory)
+        ));
+        assert!(matches!(
+            system
+                .create_agent("agent", "shared key preset", "relative")
+                .await,
+            Err(CreateAgentError::WorkingDirectoryNotAbsolute { .. })
+        ));
+        assert!(matches!(
+            system
+                .create_agent("agent", "shared key preset", "bad\npath")
+                .await,
+            Err(CreateAgentError::WorkingDirectoryContainsControlCharacters { .. })
+        ));
+        assert!(matches!(
+            system
+                .create_agent("agent", "shared key preset", file.to_str().unwrap())
+                .await,
+            Err(CreateAgentError::WorkingDirectoryNotDirectory { .. })
+        ));
+        assert!(matches!(
+            system
+                .create_agent(
+                    "agent",
+                    "shared key preset",
+                    directory.path().join("missing").to_str().unwrap(),
+                )
+                .await,
+            Err(CreateAgentError::FailToInspectWorkingDirectory { .. })
+        ));
     }
 
     #[tokio::test]
@@ -1187,7 +1356,11 @@ mod tests {
         let system = System::new(&database_url(&directory)).await.unwrap();
         insert_shared_key_preset(&system).await;
         let root = system
-            .create_agent("root", "shared key preset")
+            .create_agent(
+                "root",
+                "shared key preset",
+                directory.path().to_str().unwrap(),
+            )
             .await
             .unwrap();
         system
@@ -1210,6 +1383,7 @@ mod tests {
             .unwrap();
         let current_tools = system.tool_store().tool_specs();
         assert_eq!(child.initial_tools, current_tools);
+        assert_eq!(child.cwd, root.cwd);
     }
 
     #[tokio::test]
@@ -1239,9 +1413,13 @@ mod tests {
             ),
             ("text preset", "你只能理解文本", "你能接受多种输入模态"),
         ] {
-            let agent = system.create_agent(preset, preset).await.unwrap();
+            let agent = system
+                .create_agent(preset, preset, directory.path().to_str().unwrap())
+                .await
+                .unwrap();
             let snapshot = system.get_agent_snapshot(&agent.id).await.unwrap();
             let text = snapshot.message[0].text.clone().unwrap();
+            assert!(text.contains(directory.path().to_str().unwrap()), "{text}");
             // 「理解」与模态清单之间是否有空格由模板决定，断言时忽略空白字符。
             let normalized = text.replace(char::is_whitespace, "");
             assert!(normalized.contains(expected), "{preset}: {text}");
@@ -1256,9 +1434,13 @@ mod tests {
         insert_preset_with_model(&system, "unknown preset", "unused", "unused").await;
 
         // 预设指向元数据里不存在的模型说明预设创建流程有缺陷，必须 panic 而不是继续创建 Agent。
-        let result = AssertUnwindSafe(system.create_agent("agent", "unknown preset"))
-            .catch_unwind()
-            .await;
+        let result = AssertUnwindSafe(system.create_agent(
+            "agent",
+            "unknown preset",
+            directory.path().to_str().unwrap(),
+        ))
+        .catch_unwind()
+        .await;
         assert!(result.is_err());
     }
 
@@ -1805,7 +1987,11 @@ mod tests {
         let system = System::new(&database_url(&directory)).await.unwrap();
         insert_shared_key_preset(&system).await;
         let root = system
-            .create_agent("root", "shared key preset")
+            .create_agent(
+                "root",
+                "shared key preset",
+                directory.path().to_str().unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(root.parent_id, None);
@@ -1838,15 +2024,31 @@ mod tests {
         }
         // 新根会成为 root 的平级，因此也不能与 root 的直接子级重名。
         assert!(matches!(
-            system.create_agent("child", "shared key preset").await,
+            system
+                .create_agent(
+                    "child",
+                    "shared key preset",
+                    directory.path().to_str().unwrap(),
+                )
+                .await,
             Err(CreateAgentError::DuplicateAgentName { .. })
         ));
         assert!(matches!(
-            system.create_agent("root", "shared key preset").await,
+            system
+                .create_agent(
+                    "root",
+                    "shared key preset",
+                    directory.path().to_str().unwrap(),
+                )
+                .await,
             Err(CreateAgentError::DuplicateAgentName { .. })
         ));
         let other = system
-            .create_agent("other", "shared key preset")
+            .create_agent(
+                "other",
+                "shared key preset",
+                directory.path().to_str().unwrap(),
+            )
             .await
             .unwrap();
         assert!(matches!(

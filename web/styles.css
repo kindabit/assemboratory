@@ -110,7 +110,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .panel-title-block { flex: 1; min-width: 0; }
 .panel-title-row { display: flex; align-items: center; gap: 9px; }
 .panel-title-row h2 { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; font-weight: 600; }
-.panel-title-block > p { margin: 5px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #92958e; font: 11px/1.3 ui-monospace, "Cascadia Code", monospace; }
+.panel-title-block > p { display: flex; align-items: baseline; gap: 7px; min-width: 0; margin: 5px 0 0 16px; overflow: hidden; color: #92958e; font: 11px/1.3 ui-monospace, "Cascadia Code", monospace; }
+.panel-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-cwd { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #a7a99f; }
+.panel-cwd::before { content: "·"; margin-right: 7px; color: #c4c5bd; }
 .archived-badge { flex: 0 0 auto; padding: 2px 5px; border-radius: 3px; color: #8d765e; background: #efe8dd; font-size: 10px; }
 .panel-actions { display: flex; align-items: center; gap: 4px; margin-left: 8px; }
 .inference-stats { display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 0 6px 0 2px; color: #73776d; font: 10px/1.15 ui-monospace, "Cascadia Code", "PingFang SC", monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -369,6 +372,24 @@ kbd { padding: 3px 6px; border: 1px solid #d8dad0; border-bottom-width: 2px; bor
 .field input:focus, .field select:focus { border-color: #cda18d; box-shadow: 0 0 0 2px rgb(215 104 67 / 6%); }
 .field select { cursor: pointer; }
 .network-fields { margin: 20px 0 0; padding: 13px 12px 12px; border: 1px solid #e2e3da; border-radius: 7px; }
+.directory-field { margin-top: 16px; }
+.directory-browser { padding: 11px 12px 12px; border: 1px solid #e2e3da; border-radius: 7px; background: #f7f7f2; }
+.directory-browser-toolbar { display: flex; align-items: center; gap: 7px; }
+.directory-current { flex: 1; min-width: 0; padding: 6px 9px; overflow: hidden; border: 1px solid #e3e4db; border-radius: 5px; color: #666c60; background: #fffffc; font: 11px/1.4 ui-monospace, "Cascadia Code", "PingFang SC", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.directory-browser-toolbar .button { flex: 0 0 auto; }
+.directory-selected { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; color: #999c92; font-size: 10px; }
+.directory-selected code { min-width: 0; overflow: hidden; color: #8a6a57; font: 11px/1.5 ui-monospace, "Cascadia Code", "PingFang SC", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.directory-list { max-height: 200px; margin-top: 8px; overflow-y: auto; border: 1px solid #e2e3da; border-radius: 6px; background: #fffffc; scrollbar-width: thin; }
+.directory-entry { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 0; background: transparent; color: #555b50; text-align: left; font-size: 12px; }
+.directory-entry + .directory-entry { border-top: 1px solid #f0f0e9; }
+.directory-entry:hover { color: #333830; background: #f1f1ea; }
+.directory-entry-icon { flex: 0 0 auto; color: #b18974; font-size: 10px; }
+.directory-entry-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.directory-status { margin: 7px 0 0; color: #a07864; font-size: 11px; }
+.directory-error { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 7px; color: #b54b43; font-size: 12px; line-height: 1.5; }
+.directory-error span { min-width: 0; overflow-wrap: anywhere; }
+.directory-error button { flex: 0 0 auto; }
+.list-empty.directory-empty { padding: 14px 12px; }
 .network-fields legend { padding: 0 6px; color: #7c8175; font-size: 11px; }
 .key-field { margin-top: 16px; }
 .preset-list { display: grid; gap: 8px; }
@@ -381,6 +402,8 @@ kbd { padding: 3px 6px; border: 1px solid #d8dad0; border-bottom-width: 2px; bor
 .list-empty { padding: 28px 15px; text-align: center; color: #999d90; font-size: 12px; }
 .config-agent-name { margin-bottom: 17px; padding: 9px 11px; border-radius: 5px; background: #f1f2eb; color: #858b7e; font-size: 12px; }
 .config-agent-name strong { color: #535b4d; }
+.config-agent-cwd { display: grid; gap: 4px; margin: -8px 0 17px; padding: 9px 11px; border-radius: 5px; background: #f5f5f0; color: #858b7e; font-size: 11px; }
+.config-agent-cwd code { overflow-wrap: anywhere; color: #666c60; font: 11px/1.6 ui-monospace, "Cascadia Code", "PingFang SC", monospace; }
 .cache-heartbeat-duration { margin-top: 16px; }
 .cache-heartbeat-note { margin: 8px 0 0; color: #92978b; font-size: 11px; line-height: 1.6; }
 .cache-heartbeat-summary { display: grid; gap: 4px; margin-top: 12px; padding: 9px 11px; border-radius: 5px; background: #f5f5f0; color: #858b7e; font-size: 11px; line-height: 1.5; }
@@ -418,6 +441,8 @@ kbd { padding: 3px 6px; border: 1px solid #d8dad0; border-bottom-width: 2px; bor
   .dialog-header { padding: 18px; }
   .dialog-body { padding: 17px; }
   .form-grid.four { grid-template-columns: 1fr 1fr; }
+  .directory-browser-toolbar { flex-wrap: wrap; }
+  .directory-current { flex-basis: 100%; }
   .preset-card { align-items: flex-start; flex-direction: column; }
   .preset-actions { align-self: flex-end; }
   .shortcut-hint { flex-wrap: wrap; justify-content: center; }

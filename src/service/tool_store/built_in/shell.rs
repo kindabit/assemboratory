@@ -1,4 +1,4 @@
-use std::{process::Stdio, sync::Arc};
+use std::{path::PathBuf, process::Stdio, sync::Arc};
 
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, process::Command};
@@ -8,7 +8,8 @@ use crate::{
     System,
     service::tool_store::{
         Interaction, InteractionError, InteractionResult, PreflightError, RawToolResult,
-        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, text_error,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, agent_cwd, rejected_by_approval,
+        text_error,
     },
 };
 
@@ -126,22 +127,22 @@ pub(in crate::service::tool_store) fn shell(shells: &[ShellSpec]) -> ToolDefinit
 
 fn exec(
     system: System,
-    _agent_id: String,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    match prepare(system, &parameters) {
+    match prepare(system.clone(), &parameters) {
         Ok((spec, command, true)) => ToolExecOutcome::Async {
             title: String::new(),
             receipt: RawToolResult {
                 text: String::new(),
                 media_list: Vec::new(),
             },
-            task: Box::pin(run_shell(spec, command, cancel)),
+            task: Box::pin(run_agent_shell(system, agent_id, spec, command, cancel)),
         },
-        Ok((spec, command, false)) => {
-            ToolExecOutcome::Sync(Box::pin(run_shell(spec, command, cancel)))
-        }
+        Ok((spec, command, false)) => ToolExecOutcome::Sync(Box::pin(run_agent_shell(
+            system, agent_id, spec, command, cancel,
+        ))),
         Err(error) => ToolExecOutcome::Sync(Box::pin(async move { text_error(error) })),
     }
 }
@@ -239,12 +240,39 @@ fn prepare(system: System, parameters: &Value) -> Result<(ShellSpec, String, boo
     Ok((spec, command, is_async))
 }
 
+async fn run_agent_shell(
+    system: System,
+    agent_id: String,
+    spec: ShellSpec,
+    command: String,
+    cancel: CancellationToken,
+) -> ToolExecResult {
+    let cwd = match agent_cwd(&system, &agent_id).await {
+        Ok(cwd) => cwd,
+        Err(error) => return text_error(error),
+    };
+    run_shell_inner(spec, command, Some(cwd), cancel).await
+}
+
+#[cfg(test)]
 async fn run_shell(spec: ShellSpec, command: String, cancel: CancellationToken) -> ToolExecResult {
+    run_shell_inner(spec, command, None, cancel).await
+}
+
+async fn run_shell_inner(
+    spec: ShellSpec,
+    command: String,
+    cwd: Option<PathBuf>,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
 
     let mut process = Command::new(&spec.program);
+    if let Some(cwd) = cwd {
+        process.current_dir(cwd);
+    }
     process
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -807,6 +835,33 @@ mod tests {
                 spec.name,
                 result.text
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn shell_starts_in_the_supplied_agent_working_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("cwd-marker.txt");
+        for spec in detect_shells() {
+            let command = match spec.kind {
+                ShellKind::Cmd => "echo ok > cwd-marker.txt",
+                ShellKind::PowerShell => {
+                    "Set-Content -Path 'cwd-marker.txt' -Value 'ok' -NoNewline"
+                }
+                ShellKind::Posix => "printf ok > cwd-marker.txt",
+            };
+            run_shell_inner(
+                spec.clone(),
+                command.to_owned(),
+                Some(directory.path().to_path_buf()),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let content = tokio::fs::read_to_string(&marker).await.unwrap();
+            assert_eq!(content.trim().trim_start_matches('\u{feff}'), "ok");
+            tokio::fs::remove_file(&marker).await.unwrap();
         }
     }
 

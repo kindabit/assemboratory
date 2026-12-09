@@ -7,8 +7,8 @@ use crate::{
     System,
     service::tool_store::{
         Interaction, InteractionError, InteractionResult, PreflightError, RawToolResult,
-        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, text_error,
-        text_result,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, rejected_by_approval, resolve_agent_path,
+        text_error, text_result,
     },
 };
 
@@ -130,15 +130,22 @@ fn preflight(
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async_with_agent(
+        system, agent_id, parameters, cancel,
+    )))
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async_with_agent(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -146,9 +153,13 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         Ok(parameters) => parameters,
         Err(error) => return text_error(error),
     };
-    let path = Path::new(&parameters.path);
+    let path = match resolve_agent_path(&system, &agent_id, Some(Path::new(&parameters.path))).await
+    {
+        Ok(path) => path,
+        Err(error) => return text_error(error),
+    };
 
-    let existed = match tokio::fs::metadata(path).await {
+    let existed = match tokio::fs::metadata(&path).await {
         Ok(metadata) => {
             if metadata.is_dir() {
                 return text_error(format!("路径{}是目录，无法写入文件", parameters.path));
@@ -174,7 +185,7 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         return None;
     }
 
-    match tokio::fs::write(path, parameters.content.as_bytes()).await {
+    match tokio::fs::write(&path, parameters.content.as_bytes()).await {
         Ok(()) => text_result(format!(
             "{}文件{}，共 {} 字节",
             if existed { "已覆盖" } else { "已创建" },
@@ -183,6 +194,12 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         )),
         Err(error) => text_error(format!("写入文件{}失败：{error}", parameters.path)),
     }
+}
+
+#[cfg(test)]
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    exec_async_with_agent(system, "test-agent".to_owned(), parameters, cancel).await
 }
 
 #[cfg(test)]

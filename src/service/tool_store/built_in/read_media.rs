@@ -9,7 +9,7 @@ use crate::{
         provider_store::types::Modality,
         tool_store::{
             RawToolResult, ToolDefinition, ToolExecOutcome, ToolExecResult, no_interaction,
-            no_preflight, text_error,
+            no_preflight, resolve_agent_path, text_error,
         },
     },
     system::message_agent::{MAX_OTHER_MEDIA_SIZE, MAX_VIDEO_MEDIA_SIZE},
@@ -57,15 +57,22 @@ fn format_media_size(size: u64) -> String {
 }
 
 fn exec(
-    _system: System,
-    _agent_id: String,
+    system: System,
+    agent_id: String,
     parameters: Value,
     cancel: CancellationToken,
 ) -> ToolExecOutcome {
-    ToolExecOutcome::Sync(Box::pin(exec_async(parameters, cancel)))
+    ToolExecOutcome::Sync(Box::pin(exec_async_with_agent(
+        system, agent_id, parameters, cancel,
+    )))
 }
 
-async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+async fn exec_async_with_agent(
+    system: System,
+    agent_id: String,
+    parameters: Value,
+    cancel: CancellationToken,
+) -> ToolExecResult {
     if cancel.is_cancelled() {
         return None;
     }
@@ -100,11 +107,16 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
         MAX_OTHER_MEDIA_SIZE
     };
 
+    let resolved_path = match resolve_agent_path(&system, &agent_id, Some(Path::new(path))).await {
+        Ok(path) => path,
+        Err(error) => return text_error(error),
+    };
+
     // 先校验大小再读取内容，避免把超出上限的文件整个读进内存。
     let metadata = tokio::select! {
         biased;
         _ = cancel.cancelled() => return None,
-        result = tokio::fs::metadata(Path::new(path)) => {
+        result = tokio::fs::metadata(&resolved_path) => {
             match result {
                 Ok(metadata) => metadata,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -128,7 +140,7 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
     let blob = tokio::select! {
         biased;
         _ = cancel.cancelled() => return None,
-        result = tokio::fs::read(Path::new(path)) => {
+        result = tokio::fs::read(&resolved_path) => {
             match result {
                 Ok(blob) => blob,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -149,6 +161,12 @@ async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecRes
             blob,
         }],
     }))
+}
+
+#[cfg(test)]
+async fn exec_async(parameters: Value, cancel: CancellationToken) -> ToolExecResult {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    exec_async_with_agent(system, "test-agent".to_owned(), parameters, cancel).await
 }
 
 #[cfg(test)]
