@@ -133,6 +133,7 @@ pub struct Agent {
     pub name: String,
     /// 创建时确定的工作目录；创建后不可修改。
     pub cwd: String,
+    pub auto_mode: bool,
     pub provider_id: String,
     pub model_id: String,
     pub format: Format,
@@ -319,6 +320,52 @@ pub struct ModelUsage {
     pub completion_tokens: i32,
     pub cache_hit_tokens: Option<i32>,
     pub cache_miss_tokens: Option<i32>,
+    #[serde(default)]
+    pub reasoning_tokens: Option<i32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UsageStatisticsQuery {
+    pub start_time: Option<i64>,
+    pub end_time: Option<i64>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub page: u32,
+    pub page_size: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UsageStatisticsRecord {
+    pub id: i64,
+    pub created_at: i64,
+    pub provider_id: String,
+    pub model_id: String,
+    pub prompt_tokens: Option<i64>,
+    pub cache_hit_tokens: Option<i64>,
+    pub cache_miss_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub reasoning_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UsageStatisticsSummary {
+    pub request_count: i64,
+    pub prompt_tokens: i64,
+    pub cache_hit_tokens: i64,
+    pub cache_miss_tokens: i64,
+    pub completion_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub output_tokens: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UsageStatisticsPage {
+    pub rows: Vec<UsageStatisticsRecord>,
+    pub summary: UsageStatisticsSummary,
+    pub total: i64,
+    pub page: u32,
+    pub page_size: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

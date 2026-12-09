@@ -111,6 +111,13 @@ pub struct ConfigAgentParameter {
     pub cache_heartbeat_interval: i64,
     /// 触发缓存保活的最小上下文 token 数。
     pub cache_heartbeat_minimal_context: i64,
+    /// 自动批准所有审批；需要真实用户输入的交互会直接失败。
+    pub auto_mode: bool,
+}
+
+pub struct AgentToolPolicy {
+    pub auto_mode: bool,
+    pub cwd: PathBuf,
 }
 
 impl System {
@@ -188,7 +195,7 @@ impl System {
             .persistence
             .transaction(async |transaction| {
                 let agents = entity::agent::Entity::find().all(transaction).await?;
-                let cwd = if let Some(parent_agent_id) = &parent_agent_id {
+                let (cwd, auto_mode) = if let Some(parent_agent_id) = &parent_agent_id {
                     let parent = agents
                         .iter()
                         .find(|agent| &agent.id == parent_agent_id)
@@ -207,7 +214,7 @@ impl System {
                             name: agent_name.clone(),
                         });
                     }
-                    parent.cwd.clone()
+                    (parent.cwd.clone(), parent.auto_mode)
                 } else {
                     // 新根 Agent 会进入每个根 Agent 的闭邻域，因此也不能与任何根 Agent 的
                     // 直接子级重名，否则那个根 Agent 的平级集合和下级集合会相交。
@@ -228,9 +235,12 @@ impl System {
                             name: agent_name.clone(),
                         });
                     }
-                    requested_cwd
-                        .clone()
-                        .expect("root Agent creation must provide a working directory")
+                    (
+                        requested_cwd
+                            .clone()
+                            .expect("root Agent creation must provide a working directory"),
+                        false,
+                    )
                 };
 
                 let preset = entity::agent_preset::Entity::find_by_id(agent_preset_name.as_str())
@@ -277,6 +287,7 @@ impl System {
                     max_cache_heartbeat_time: Set(None),
                     initial_tools: Set(initial_tools),
                     cwd: Set(cwd),
+                    auto_mode: Set(auto_mode),
                     key_ref: Set(preset.key_ref),
                     actor_running: Set(false),
                     archived: Set(false),
@@ -343,6 +354,34 @@ impl System {
             .map_err(|error| match error {
                 TransactionError::Connection(error) => {
                     GetAgentCwdError::FailToAccessDatabase(error)
+                }
+                TransactionError::Transaction(error) => error,
+            })
+    }
+
+    /// 读取工具交互所需的自动模式与工作目录快照。
+    pub async fn get_agent_tool_policy(
+        &self,
+        agent_id: &str,
+    ) -> Result<AgentToolPolicy, GetAgentToolPolicyError> {
+        let agent_id = agent_id.to_owned();
+        self.persistence
+            .transaction(async |transaction| {
+                let model = entity::agent::Entity::find_by_id(agent_id.as_str())
+                    .one(transaction)
+                    .await?
+                    .ok_or_else(|| GetAgentToolPolicyError::AgentNotFound {
+                        agent_id: agent_id.clone(),
+                    })?;
+                Ok(AgentToolPolicy {
+                    auto_mode: model.auto_mode,
+                    cwd: PathBuf::from(model.cwd),
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                TransactionError::Connection(error) => {
+                    GetAgentToolPolicyError::FailToAccessDatabase(error)
                 }
                 TransactionError::Transaction(error) => error,
             })
@@ -757,6 +796,7 @@ impl System {
             malformed_output_retry,
             cache_heartbeat_interval,
             cache_heartbeat_minimal_context,
+            auto_mode,
         } = parameter;
         let agent_id = agent_id.to_owned();
         let key_ref = key.as_ref().map(|key| {
@@ -811,6 +851,7 @@ impl System {
                     malformed_output_retry: Set(malformed_output_retry),
                     cache_heartbeat_interval: Set(cache_heartbeat_interval),
                     cache_heartbeat_minimal_context: Set(cache_heartbeat_minimal_context),
+                    auto_mode: Set(auto_mode),
                     context_size: if cache_namespace_changed {
                         Set(0)
                     } else {
@@ -992,6 +1033,14 @@ pub enum GetAgentCwdError {
 }
 
 #[derive(Error, Debug)]
+pub enum GetAgentToolPolicyError {
+    #[error("agent {agent_id} does not exist")]
+    AgentNotFound { agent_id: String },
+    #[error(transparent)]
+    FailToAccessDatabase(#[from] sea_orm::DbErr),
+}
+
+#[derive(Error, Debug)]
 pub enum ListClosedNeighbourhoodError {
     #[error("agent {agent_id} does not exist")]
     AgentNotFound { agent_id: String },
@@ -1136,6 +1185,7 @@ mod tests {
             malformed_output_retry: 3,
             cache_heartbeat_interval: 10,
             cache_heartbeat_minimal_context: 100,
+            auto_mode: false,
         }
     }
 
@@ -1180,6 +1230,7 @@ mod tests {
                         .unwrap()
                         .to_string_lossy()
                         .into_owned()),
+                    auto_mode: Set(false),
                     key_ref: Set("shared key".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),
@@ -1364,7 +1415,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn child_agents_use_current_tools_instead_of_inheriting() {
+    async fn child_agents_use_current_tools_and_inherit_execution_policy() {
         let directory = tempfile::tempdir().unwrap();
         let system = System::new(&database_url(&directory)).await.unwrap();
         insert_shared_key_preset(&system).await;
@@ -1382,6 +1433,7 @@ mod tests {
                 entity::agent::ActiveModel {
                     id: Set(root.id.clone()),
                     initial_tools: Set(serde_json::json!([])),
+                    auto_mode: Set(true),
                     ..Default::default()
                 }
                 .update(transaction)
@@ -1397,6 +1449,8 @@ mod tests {
         let current_tools = system.tool_store().tool_specs();
         assert_eq!(child.initial_tools, current_tools);
         assert_eq!(child.cwd, root.cwd);
+        assert!(!root.auto_mode);
+        assert!(child.auto_mode);
     }
 
     #[tokio::test]
@@ -1535,10 +1589,9 @@ mod tests {
             .unwrap();
         let mut events = system.server_event_hub().subscribe();
 
-        let configured = system
-            .config_agent("offline", config_parameter(None))
-            .await
-            .unwrap();
+        let mut parameter = config_parameter(None);
+        parameter.auto_mode = true;
+        let configured = system.config_agent("offline", parameter).await.unwrap();
         assert_eq!(configured.provider_id, "commandcode");
         assert_eq!(configured.model_id, "deepseek/deepseek-v4.1-flash");
         assert_eq!(configured.preset.to_string(), Preset::High.to_string());
@@ -1548,6 +1601,7 @@ mod tests {
         assert_eq!(configured.malformed_output_retry, 3);
         assert_eq!(configured.cache_heartbeat_interval, 10);
         assert_eq!(configured.cache_heartbeat_minimal_context, 100);
+        assert!(configured.auto_mode);
         assert_eq!(configured.max_cache_heartbeat_time, Some(123_456));
         assert_eq!(configured.context_size, 0);
         assert_eq!(configured.last_inference_request_time, None);

@@ -525,6 +525,7 @@ pub(super) async fn drive_inference_request(
     let latest_cache_hit_rate = cache_hit_rate(&response.usage);
     let context_size =
         i64::from(response.usage.prompt_tokens) + i64::from(response.usage.completion_tokens);
+    let usage = response.usage.clone();
     let output = match validate_model_response(response) {
         Ok(output) => output,
         Err(error) => {
@@ -541,6 +542,7 @@ pub(super) async fn drive_inference_request(
         system,
         agent_id,
         output,
+        usage,
         context_size,
         latest_tps,
         latest_cache_hit_rate,
@@ -606,8 +608,15 @@ pub(super) fn validate_model_response(
         || usage.completion_tokens < 0
         || usage.cache_hit_tokens.is_some_and(|value| value < 0)
         || usage.cache_miss_tokens.is_some_and(|value| value < 0)
+        || usage.reasoning_tokens.is_some_and(|value| value < 0)
     {
         return Err("invalid model response: token usage cannot be negative".to_owned());
+    }
+    if usage
+        .reasoning_tokens
+        .is_some_and(|reasoning| reasoning > usage.completion_tokens)
+    {
+        return Err("invalid model response: reasoning tokens exceed completion tokens".to_owned());
     }
     if let (Some(hit), Some(miss)) = (usage.cache_hit_tokens, usage.cache_miss_tokens)
         && i64::from(hit) + i64::from(miss) != i64::from(usage.prompt_tokens)
@@ -676,6 +685,7 @@ async fn persist_model_output(
     system: &System,
     agent_id: &str,
     output: Vec<AbstractMessage>,
+    usage: ModelResponseUsage,
     context_size: i64,
     latest_tps: i32,
     latest_cache_hit_rate: f32,
@@ -750,6 +760,14 @@ async fn persist_model_output(
                     .ok_or_else(|| {
                         ActorFatalError::AgentNotFound(agent_id_for_transaction.clone())
                     })?;
+                crate::system::usage_statistics::usage_statistics_active_model(
+                    created_at,
+                    &agent.provider_id,
+                    &agent.model_id,
+                    &usage,
+                )
+                .insert(transaction)
+                .await?;
                 let agent = entity::agent::ActiveModel {
                     id: Set(agent.id),
                     context_size: Set(context_size),
@@ -792,6 +810,7 @@ mod tests {
             completion_tokens,
             cache_hit_tokens,
             cache_miss_tokens,
+            reasoning_tokens: None,
         }
     }
 

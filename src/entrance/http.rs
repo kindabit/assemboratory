@@ -10,6 +10,7 @@ mod message_agent;
 mod provider;
 mod resolve_tool_interaction;
 mod server_directory;
+mod usage_statistics;
 mod user_message_cut_in;
 
 #[cfg(test)]
@@ -136,6 +137,10 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
         .route(
             "/server/list-directory",
             post(server_directory::list_server_directory),
+        )
+        .route(
+            "/usage-statistics/query-usage-statistics",
+            post(usage_statistics::query_usage_statistics),
         )
         .route(
             "/blob/get-media/{media_id}",

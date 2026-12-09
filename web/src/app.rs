@@ -25,6 +25,7 @@ pub enum Modal {
     PresetForm(Option<AgentPreset>),
     AgentConfig(Agent),
     CacheHeartbeat(Agent),
+    UsageStatistics,
     Preview(AttachmentPreview),
     Diagram {
         svg: String,
@@ -181,9 +182,14 @@ pub fn App() -> impl IntoView {
                         <span class=move || format!("connection-pulse is-{:?}", app.server_status.get()).to_lowercase()></span>
                         <div><strong>{move || app.server_status.get().label()}</strong><small>"127.0.0.1:4000"</small></div>
                     </div>
-                    <button class="icon-button" title="编辑器设置" aria_label="编辑器设置" on:click=move |_| app.modal.set(Some(Modal::Settings))>
-                        <svg viewBox="0 0 20 20"><path d="M10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/><path d="m3 10 1.5-1 .5-2 2-.5 1.5-2h3l1.5 2 2 .5.5 2 1.5 1-1.5 2-.5 2-2 .5-1.5 2h-3l-1.5-2-2-.5-.5-2Z"/></svg>
-                    </button>
+                    <div class="sidebar-footer-actions">
+                        <button class="icon-button" title="用量统计" aria_label="用量统计" on:click=move |_| app.modal.set(Some(Modal::UsageStatistics))>
+                            <svg viewBox="0 0 20 20"><path d="M4 16V9M10 16V4M16 16v-5"/></svg>
+                        </button>
+                        <button class="icon-button" title="编辑器设置" aria_label="编辑器设置" on:click=move |_| app.modal.set(Some(Modal::Settings))>
+                            <svg viewBox="0 0 20 20"><path d="M10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/><path d="m3 10 1.5-1 .5-2 2-.5 1.5-2h3l1.5 2 2 .5.5 2 1.5 1-1.5 2-.5 2-2 .5-1.5 2h-3l-1.5-2-2-.5-.5-2Z"/></svg>
+                        </button>
+                    </div>
                 </div>
             </aside>
             <button class="mobile-scrim" aria_label="关闭导航" hidden=move || !sidebar_open.get() on:click=move |_| sidebar_open.set(false)></button>
@@ -512,6 +518,7 @@ mod tests {
             parent_id: parent_id.map(str::to_owned),
             name: id.to_owned(),
             cwd: "C:\\project".to_owned(),
+            auto_mode: false,
             provider_id: "provider".to_owned(),
             model_id: "model".to_owned(),
             format: Format::OpenAIChatCompletions,

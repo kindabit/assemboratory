@@ -24,6 +24,7 @@ pub fn list_closed_neighbourhood() -> ToolDefinition {
         }),
         exec: Arc::new(exec),
         interact: no_interaction,
+        approval_path: None,
         preflight: no_preflight,
     }
 }

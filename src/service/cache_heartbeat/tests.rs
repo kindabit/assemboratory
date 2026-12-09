@@ -56,6 +56,7 @@ async fn system_with_agent(agent_id: &str) -> System {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned()),
+                auto_mode: Set(false),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),

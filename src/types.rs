@@ -289,13 +289,23 @@ impl ModelResponseFinishReason {
     }
 }
 
-/// 不变量：cache_hit_tokens + cache_miss_tokens = prompt_tokens
+/// 不变量：cache_hit_tokens + cache_miss_tokens = prompt_tokens；
+/// completion_tokens 包含 reasoning_tokens，且 reasoning_tokens 不能超过 completion_tokens。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelResponseUsage {
     pub prompt_tokens: i32,
     pub completion_tokens: i32,
     pub cache_hit_tokens: Option<i32>,
     pub cache_miss_tokens: Option<i32>,
+    pub reasoning_tokens: Option<i32>,
+}
+
+impl ModelResponseUsage {
+    /// Provider 未报告 reasoning 明细时，可见输出 token 数同样保持未知。
+    pub fn output_tokens(&self) -> Option<i32> {
+        self.reasoning_tokens
+            .map(|reasoning| self.completion_tokens.saturating_sub(reasoning))
+    }
 }
 
 #[derive(Clone, Serialize)]

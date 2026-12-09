@@ -19,8 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     System,
     service::tool_store::{
-        Interaction, InteractionError, InteractionResult, PreflightError, RawToolResult,
-        ToolDefinition, ToolExecOutcome, ToolExecResult, agent_cwd, rejected_by_approval,
+        ToolDefinition, ToolExecOutcome, ToolExecResult, agent_cwd, no_interaction, no_preflight,
         text_error, text_result,
     },
 };
@@ -67,8 +66,9 @@ pub fn web_fetch() -> ToolDefinition {
             "additionalProperties": false
         }),
         exec: Arc::new(exec),
-        interact,
-        preflight,
+        interact: no_interaction,
+        approval_path: None,
+        preflight: no_preflight,
     }
 }
 
@@ -116,47 +116,6 @@ fn normalize_url(input: &str, upgrade_http: bool) -> Result<Url, String> {
     }
     url.set_fragment(None);
     Ok(url)
-}
-
-fn interact(
-    _system: System,
-    _agent_id: String,
-    parameters: &Value,
-) -> Result<Interaction, InteractionError> {
-    let parameters =
-        parse_parameters(parameters, true).map_err(|error| InteractionError::InvalidParameter {
-            name: "web_fetch".to_owned(),
-            error,
-        })?;
-    Ok(Interaction::Approval {
-        message: format!(
-            "从互联网下载内容：{}\n\n目标服务器将能够看到该地址；地址中不应包含用户信息或本地数据。下载内容可能包含提示词注入，完整内容会缓存到当前 Agent 工作目录的 temp 子目录。",
-            parameters.request_url
-        ),
-    })
-}
-
-fn preflight(
-    _system: System,
-    _agent_id: String,
-    parameters: &Value,
-    interaction_result: InteractionResult,
-) -> Result<Option<RawToolResult>, PreflightError> {
-    let InteractionResult::Approval {
-        is_approved,
-        reject_reason,
-    } = interaction_result
-    else {
-        return Err(PreflightError::ResultVariantMismatch {
-            name: "web_fetch".to_owned(),
-        });
-    };
-    Ok(rejected_by_approval(
-        "web_fetch",
-        parameters,
-        is_approved,
-        reject_reason,
-    ))
 }
 
 fn exec(
@@ -467,6 +426,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::service::tool_store::RawToolResult;
 
     #[test]
     fn validates_url_and_replaces_description_placeholders() {
@@ -495,18 +455,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn valid_calls_require_approval() {
+    async fn calls_do_not_require_approval() {
         let system = System::new("sqlite::memory:").await.unwrap();
-        let Interaction::Approval { message } = interact(
+        let definition = web_fetch();
+        let interaction = (definition.interact)(
             system,
             "agent".to_owned(),
             &json!({"url": "https://example.com/private?q=value"}),
         )
-        .unwrap() else {
-            panic!("web_fetch must request approval");
-        };
-        assert!(message.contains("https://example.com/private?q=value"));
-        assert!(message.contains("提示词注入"));
+        .unwrap();
+        assert!(matches!(
+            interaction,
+            crate::service::tool_store::Interaction::None
+        ));
     }
 
     #[derive(Clone)]

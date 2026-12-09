@@ -21,6 +21,7 @@ pub fn ModalRoot() -> impl IntoView {
             Some(Modal::PresetForm(existing)) => view! { <PresetForm existing /> }.into_any(),
             Some(Modal::AgentConfig(agent)) => view! { <AgentConfigDialog agent /> }.into_any(),
             Some(Modal::CacheHeartbeat(agent)) => view! { <CacheHeartbeatDialog agent /> }.into_any(),
+            Some(Modal::UsageStatistics) => view! { <super::usage::UsageStatisticsDialog /> }.into_any(),
             Some(Modal::Preview(preview)) => view! { <super::media::AttachmentPreviewDialog preview /> }.into_any(),
             Some(Modal::Diagram { svg, source, natural_width }) => view! { <DiagramDialog svg source natural_width /> }.into_any(),
         }}
@@ -825,6 +826,7 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
         agent.cache_heartbeat_interval,
         agent.cache_heartbeat_minimal_context,
     );
+    let auto_mode = RwSignal::new(agent.auto_mode);
     let saving = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let agent_name = agent.name.clone();
@@ -873,6 +875,7 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
                 malformed_output_retry,
                 cache_heartbeat_interval,
                 cache_heartbeat_minimal_context,
+                auto_mode.get_untracked(),
             )
             .await
             {
@@ -892,6 +895,16 @@ fn AgentConfigDialog(agent: Agent) -> impl IntoView {
                 <div class="config-agent-name">"正在配置 "<strong>{agent_name}</strong></div>
                 <div class="config-agent-cwd"><span>"工作目录（创建后不可修改）"</span><code title=agent_cwd.clone()>{agent_cwd.clone()}</code></div>
                 <ProviderModelFields provider_id model_id format preset network retry cache_heartbeat />
+                <div class="settings-section auto-mode-setting">
+                    <h3>"执行模式"</h3>
+                    <label class="radio-card">
+                        <input type="checkbox" checked=move || auto_mode.get() on:change=move |event| {
+                            let target: web_sys::HtmlInputElement = event.target().unwrap().unchecked_into();
+                            auto_mode.set(target.checked());
+                        } />
+                        <span><strong>"自动模式"</strong><small>"跳过所有工具审批（包括 Shell）；question 等需要用户输入的交互会直接失败。新建子 Agent 继承此设置。"</small></span>
+                    </label>
+                </div>
                 <label class="field full key-field"><span>"更新 API Key（留空则保留）"</span><input type="password" autocomplete="off" prop:value=move || key.get() on:input=move |event| key.set(event_target_value(&event)) /></label>
                 <p class="form-error" hidden=move || error.get().is_none()>{move || error.get().unwrap_or_default()}</p>
                 <div class="dialog-actions"><button type="button" class="button ghost" on:click=move |_| app.modal.set(None)>"取消"</button><button type="submit" class="button primary" disabled=move || saving.get()>{move || if saving.get() { "保存中…" } else { "保存配置" }}</button></div>
@@ -980,7 +993,7 @@ fn CacheHeartbeatDialog(agent: Agent) -> impl IntoView {
     }
 }
 
-fn format_optional_timestamp(timestamp: Option<i64>) -> String {
+pub(super) fn format_optional_timestamp(timestamp: Option<i64>) -> String {
     let Some(timestamp) = timestamp else {
         return "无".to_owned();
     };

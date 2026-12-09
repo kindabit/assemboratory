@@ -37,6 +37,8 @@ use super::{inference_request::create_request_parameter_bundle, provider};
 enum CacheHeartbeatError {
     #[error(transparent)]
     FailToAccessDatabase(#[from] DbErr),
+    #[error(transparent)]
+    FailToRecordUsage(#[from] crate::system::usage_statistics::RecordUsageStatisticsError),
 }
 
 fn flatten_transaction<T>(
@@ -204,6 +206,8 @@ async fn run_cache_heartbeat(system: &System, agent_id: String) -> Result<(), Ca
     let Some((agent, messages)) = claim_cache_heartbeat(system, &agent_id, now).await? else {
         return Ok(());
     };
+    let provider_id = agent.provider_id.clone();
+    let model_id = agent.model_id.clone();
     let parameter = create_request_parameter_bundle(
         agent,
         messages,
@@ -245,10 +249,16 @@ async fn run_cache_heartbeat(system: &System, agent_id: String) -> Result<(), Ca
             None => break,
         }
     }
-    if let Err(error) = request.into_response() {
-        tracing::warn!(agent_id, error = %error, "cache heartbeat response is incomplete");
-        return Ok(());
-    }
+    let response = match request.into_response() {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(agent_id, error = %error, "cache heartbeat response is incomplete");
+            return Ok(());
+        }
+    };
+    system
+        .record_usage_statistics(&provider_id, &model_id, &response.usage)
+        .await?;
     tracing::debug!(agent_id, "cache heartbeat completed");
     Ok(())
 }

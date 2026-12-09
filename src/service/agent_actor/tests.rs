@@ -46,6 +46,7 @@ fn response(
             completion_tokens: 1,
             cache_hit_tokens: None,
             cache_miss_tokens: None,
+            reasoning_tokens: None,
         },
     }
 }
@@ -94,6 +95,7 @@ async fn system_with_agent(agent_id: &str) -> System {
                     .unwrap()
                     .to_string_lossy()
                     .into_owned()),
+                auto_mode: Set(false),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),
@@ -242,6 +244,7 @@ fn successful_output_deltas(text: &str) -> Vec<ModelResponseDelta> {
             completion_tokens: 1,
             cache_hit_tokens: None,
             cache_miss_tokens: None,
+            reasoning_tokens: None,
         }),
         ModelResponseDelta::Finish(ModelResponseFinishReason::Stop),
     ]
@@ -361,6 +364,23 @@ fn validates_supported_model_response_shapes() {
         output.as_slice(),
         [AbstractMessage::Cot(_), AbstractMessage::Output(_)]
     ));
+
+    let mut invalid = response(
+        "answer",
+        "reasoning",
+        Vec::new(),
+        ModelResponseFinishReason::Stop,
+    );
+    invalid.usage.reasoning_tokens = Some(-1);
+    assert!(validate_model_response(invalid).is_err());
+    let mut invalid = response(
+        "answer",
+        "reasoning",
+        Vec::new(),
+        ModelResponseFinishReason::Stop,
+    );
+    invalid.usage.reasoning_tokens = Some(2);
+    assert!(validate_model_response(invalid).is_err());
 
     let output = validate_model_response(response(
         "",
@@ -1701,6 +1721,7 @@ async fn retries_each_error_category_and_persists_only_the_successful_attempt() 
                         completion_tokens: 1,
                         cache_hit_tokens: None,
                         cache_miss_tokens: None,
+                        reasoning_tokens: None,
                     })),
                     Ok(ModelResponseDelta::Finish(
                         ModelResponseFinishReason::Length,
@@ -1762,6 +1783,7 @@ async fn successful_inference_records_tps_and_cache_hit_rate() {
                     completion_tokens: 10,
                     cache_hit_tokens: Some(80),
                     cache_miss_tokens: Some(20),
+                    reasoning_tokens: Some(4),
                 })),
                 Ok(ModelResponseDelta::Finish(ModelResponseFinishReason::Stop)),
             ]))
@@ -1776,6 +1798,24 @@ async fn successful_inference_records_tps_and_cache_hit_rate() {
     assert_eq!(agent.context_size, 110);
     assert!(agent.latest_tps > 0);
     assert_eq!(agent.latest_cache_hit_rate, 0.8);
+    let usage = system
+        .persistence()
+        .transaction(async |transaction| {
+            entity::usage_statistics::Entity::find()
+                .all(transaction)
+                .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].provider_id, "unused");
+    assert_eq!(usage[0].model_id, "unused");
+    assert_eq!(usage[0].prompt_tokens, Some(100));
+    assert_eq!(usage[0].cache_hit_tokens, Some(80));
+    assert_eq!(usage[0].cache_miss_tokens, Some(20));
+    assert_eq!(usage[0].completion_tokens, Some(10));
+    assert_eq!(usage[0].reasoning_tokens, Some(4));
+    assert_eq!(usage[0].output_tokens, Some(6));
 
     let mut latest_update = None;
     while let Ok(event) = server_events.try_recv() {

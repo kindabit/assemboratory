@@ -139,6 +139,36 @@ impl ToolStore {
         if matches!(interaction, Interaction::None) {
             return Ok(InteractionResult::None);
         }
+        let policy = system
+            .get_agent_tool_policy(agent_id)
+            .await
+            .map_err(|error| InteractionError::FailToLoadAgentToolPolicy {
+                agent_id: agent_id.to_owned(),
+                error: error.to_string(),
+            })?;
+        if policy.auto_mode {
+            return match interaction {
+                Interaction::Approval { .. } => Ok(InteractionResult::Approval {
+                    is_approved: true,
+                    reject_reason: String::new(),
+                }),
+                Interaction::Question { .. } => Err(InteractionError::AutoModeInteraction {
+                    name: name.to_owned(),
+                }),
+                Interaction::None => unreachable!("none interactions returned above"),
+            };
+        }
+        if matches!(interaction, Interaction::Approval { .. })
+            && let Some(approval_path) = definition.approval_path
+            && let Some(path) = approval_path(parameter)
+            && path_is_within_cwd(&policy.cwd, path)
+        {
+            // cwd 内的路径只豁免用户等待，仍走工具自己的预检与执行流程。
+            return Ok(InteractionResult::Approval {
+                is_approved: true,
+                reject_reason: String::new(),
+            });
+        }
         let (_interaction_id, response) = self
             .register_interaction(&system, agent_id, interaction)
             .await;
@@ -392,6 +422,10 @@ pub enum InteractionError {
     NoSuchTool { name: String },
     #[error("invalid parameters of tool {name}: {error}")]
     InvalidParameter { name: String, error: String },
+    #[error("failed to load tool policy for agent {agent_id}: {error}")]
+    FailToLoadAgentToolPolicy { agent_id: String, error: String },
+    #[error("tool {name} cannot wait for user interaction in auto mode")]
+    AutoModeInteraction { name: String },
     /// 等待交互期间交互被撤回，只会在服务器进入关闭流程时出现
     #[error("tool interaction of agent {agent_id} was aborted")]
     Aborted { agent_id: String },
@@ -438,10 +472,16 @@ pub enum CreateToolStoreError {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
+    use sea_orm::{ActiveModelTrait, ActiveValue::Set};
     use serde_json::json;
 
     use super::*;
-    use crate::service::agent_event_hub::AgentEvent;
+    use crate::service::{
+        agent_actor::AgentActorState,
+        agent_event_hub::AgentEvent,
+        persistence::entity,
+        provider_store::types::{Format, Preset},
+    };
 
     type TestExec = fn(System, String, Value, CancellationToken) -> ToolExecOutcome;
 
@@ -465,6 +505,7 @@ mod tests {
                 parameters_schema: Value::Null,
                 exec: Arc::new(exec),
                 interact,
+                approval_path: None,
                 preflight,
             }],
             mcp_clients: Vec::new(),
@@ -525,6 +566,18 @@ mod tests {
         Ok(Interaction::Approval {
             message: format!("approve {parameter}"),
         })
+    }
+
+    fn test_approval_path(parameters: &Value) -> Option<&Path> {
+        parameters.get("path")?.as_str().map(Path::new)
+    }
+
+    fn question_interact(
+        _system: System,
+        _agent_id: String,
+        _parameter: &Value,
+    ) -> Result<Interaction, InteractionError> {
+        Ok(language_question())
     }
 
     fn invalid_parameter_interact(
@@ -608,8 +661,60 @@ mod tests {
         }
     }
 
-    async fn system_with_topic(agent_id: &str) -> System {
+    async fn system_with_agent(agent_id: &str, auto_mode: bool) -> System {
         let system = System::new("sqlite::memory:").await.unwrap();
+        let agent_id = agent_id.to_owned();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set(agent_id),
+                    parent_id: Set(None),
+                    name: Set("test agent".to_owned()),
+                    provider_id: Set("unused".to_owned()),
+                    model_id: Set("unused".to_owned()),
+                    format: Set(Format::OpenAIChatCompletions.to_string()),
+                    preset: Set(Preset::Off.to_string()),
+                    network_parameter: Set(serde_json::json!({
+                        "connection_timeout": 1000,
+                        "streaming_first_token_timeout": 1000,
+                        "streaming_sse_timeout": 1000,
+                        "non_streaming_response_timeout": 1000
+                    })),
+                    network_error_retry: Set(0),
+                    server_error_retry: Set(0),
+                    malformed_output_retry: Set(0),
+                    context_size: Set(0),
+                    latest_tps: Set(0),
+                    latest_cache_hit_rate: Set(0.0),
+                    cache_heartbeat_interval: Set(0),
+                    cache_heartbeat_minimal_context: Set(0),
+                    last_inference_request_time: Set(None),
+                    last_cache_heartbeat_time: Set(None),
+                    max_cache_heartbeat_time: Set(None),
+                    initial_tools: Set(serde_json::json!([])),
+                    cwd: Set(std::env::current_dir()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()),
+                    auto_mode: Set(auto_mode),
+                    key_ref: Set("unused".to_owned()),
+                    actor_running: Set(false),
+                    archived: Set(false),
+                    actor_state: Set(AgentActorState::NoActor.to_string()),
+                    error: Set(None),
+                    created_at: Set(0),
+                }
+                .insert(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+        system
+    }
+
+    async fn system_with_topic(agent_id: &str) -> System {
+        let system = system_with_agent(agent_id, false).await;
         system
             .agent_event_hub()
             .create_topic(agent_id)
@@ -776,6 +881,90 @@ mod tests {
                 if name == "panic_tool" && error == "参数 path 非法"
         ));
         assert!(store.interactions("agent").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn auto_mode_approves_without_registering_and_rejects_user_questions() {
+        let system = system_with_agent("agent", true).await;
+        let store = store_with_exec_and_interact(executed, approval_interact);
+        let result = store
+            .interaction(system.clone(), "agent", "panic_tool", &json!({}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            InteractionResult::Approval {
+                is_approved: true,
+                ..
+            }
+        ));
+        assert!(store.interactions("agent").await.is_empty());
+
+        let store = store_with_exec_and_interact(executed, question_interact);
+        let Err(error) = store
+            .interaction(system, "agent", "panic_tool", &json!({}))
+            .await
+        else {
+            panic!("auto mode must reject a user question");
+        };
+        assert!(matches!(
+            error,
+            InteractionError::AutoModeInteraction { name } if name == "panic_tool"
+        ));
+        assert!(store.interactions("agent").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn normalized_paths_inside_cwd_skip_approval_but_outside_paths_still_wait() {
+        let system = system_with_topic("agent").await;
+        let mut store = store_with_exec_and_interact(executed, approval_interact);
+        store.definitions[0].approval_path = Some(test_approval_path);
+
+        let result = store
+            .interaction(
+                system.clone(),
+                "agent",
+                "panic_tool",
+                &json!({ "path": "nested/../README.md" }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            InteractionResult::Approval {
+                is_approved: true,
+                ..
+            }
+        ));
+        assert!(store.interactions("agent").await.is_empty());
+
+        let store = Arc::new(store);
+        let waiting = tokio::spawn({
+            let store = store.clone();
+            let system = system.clone();
+            async move {
+                store
+                    .interaction(
+                        system,
+                        "agent",
+                        "panic_tool",
+                        &json!({ "path": "../outside.txt" }),
+                    )
+                    .await
+            }
+        });
+        let interaction_id = wait_for_pending_interaction(&store, "agent").await;
+        store
+            .resolve_interaction(system, "agent", interaction_id, rejected("outside"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            waiting.await.unwrap(),
+            Ok(InteractionResult::Approval {
+                is_approved: false,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
@@ -973,7 +1162,7 @@ mod tests {
     #[tokio::test]
     async fn interaction_survives_undeliverable_events_until_it_is_resolved() {
         // 没有事件 topic，NewInteraction 和 InteractionResolved 都无法送达。
-        let system = System::new("sqlite::memory:").await.unwrap();
+        let system = system_with_agent("agent", false).await;
         let store = Arc::new(store_with_exec_and_interact(executed, approval_interact));
         let waiting = tokio::spawn({
             let store = store.clone();

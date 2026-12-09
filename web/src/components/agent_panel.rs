@@ -246,6 +246,7 @@ pub fn AgentPanel(agent: Agent) -> impl IntoView {
                     <div class="panel-title-row">
                         <span class=move || format!("status-dot actor-{}", current_agent.get().actor_state.css_class())></span>
                         <h2>{move || current_agent.get().name}</h2>
+                        <span class="archived-badge auto-mode-badge" title="自动批准全部工具审批" hidden=move || !current_agent.get().auto_mode>"自动"</span>
                         <span class="archived-badge" hidden=move || !current_agent.get().archived>"已归档"</span>
                     </div>
                     <p class="panel-meta-row">
@@ -1206,6 +1207,7 @@ mod tests {
             parent_id: parent_id.map(str::to_owned),
             name: id.to_owned(),
             cwd: "C:\\project".to_owned(),
+            auto_mode: false,
             provider_id: "provider".to_owned(),
             model_id: "model".to_owned(),
             format: Format::OpenAIChatCompletions,

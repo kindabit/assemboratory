@@ -14,6 +14,14 @@ pub fn parse_cache_usage(usage: &RawUsage) -> (Option<i32>, Option<i32>) {
     (cache_hit_tokens, cache_miss_tokens)
 }
 
+/// 从标准 OpenAI usage 中提取思维链 token 数；未提供详细信息时保持未知。
+pub fn parse_reasoning_usage(usage: &RawUsage) -> Option<i32> {
+    usage
+        .completion_tokens_details
+        .as_ref()
+        .and_then(|details| details.reasoning_tokens)
+}
+
 /// 将标准结束原因字符串转换为统一枚举。
 pub fn parse_finish_reason(
     reason: &str,
@@ -41,11 +49,17 @@ pub(super) struct RawUsage {
     pub(super) prompt_tokens: i32,
     pub(super) completion_tokens: i32,
     prompt_tokens_details: Option<RawPromptTokenDetails>,
+    completion_tokens_details: Option<RawCompletionTokenDetails>,
 }
 
 #[derive(Deserialize)]
 struct RawPromptTokenDetails {
     cached_tokens: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct RawCompletionTokenDetails {
+    reasoning_tokens: Option<i32>,
 }
 
 #[cfg(test)]
@@ -65,6 +79,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parse_cache_usage(&usage), (Some(1280), Some(528)));
+        assert_eq!(parse_reasoning_usage(&usage), Some(0));
+    }
+
+    #[test]
+    fn standard_reasoning_tokens_are_parsed_when_present() {
+        let usage: RawUsage = serde_json::from_str(
+            r#"{
+                "prompt_tokens": 100,
+                "completion_tokens": 30,
+                "completion_tokens_details": { "reasoning_tokens": 12 }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parse_reasoning_usage(&usage), Some(12));
     }
 
     #[test]
@@ -78,5 +106,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parse_cache_usage(&usage), (None, None));
+        assert_eq!(parse_reasoning_usage(&usage), None);
     }
 }

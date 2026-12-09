@@ -74,6 +74,7 @@ pub fn edit_line() -> ToolDefinition {
         }),
         exec: Arc::new(exec),
         interact,
+        approval_path: Some(approval_path),
         preflight,
     }
 }
@@ -153,6 +154,11 @@ fn parse_parameters(parameters: &Value) -> Result<EditLineParameters, String> {
         .map(|(index, edit)| parse_edit(index, edit))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(EditLineParameters { path, edits })
+}
+
+/// edit_line 根据自己的参数 schema 提取审批路径。
+fn approval_path(parameters: &Value) -> Option<&Path> {
+    parameters.get("path")?.as_str().map(Path::new)
 }
 
 fn parse_edit(index: usize, edit: &Value) -> Result<LineEdit, String> {

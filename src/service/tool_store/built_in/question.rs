@@ -71,6 +71,7 @@ pub fn question() -> ToolDefinition {
         }),
         exec: Arc::new(exec),
         interact,
+        approval_path: None,
         preflight,
     }
 }

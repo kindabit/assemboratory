@@ -9,6 +9,7 @@ pub mod message_agent;
 pub mod provider;
 pub mod server_directory;
 pub mod tool_interaction;
+pub mod usage_statistics;
 
 use std::sync::{Arc, OnceLock};
 
@@ -529,6 +530,7 @@ mod tests {
                         .unwrap()
                         .to_string_lossy()
                         .into_owned()),
+                    auto_mode: Set(false),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),

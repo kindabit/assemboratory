@@ -56,6 +56,10 @@ pub mod agent {
         /// Agent 的工作目录绝对路径，创建时确定且不可修改；子 Agent 继承父 Agent。
         pub cwd: String,
 
+        /// Agent 是否处于自动模式，默认为 false ，处于自动模式时所有工具调用无需审批，需要交互的工具自动返回交互失败，子智能体继承父智能体的设置
+        #[sea_orm(default_value = false)]
+        pub auto_mode: bool,
+
         /// 系统凭据名称，即真实 API Key 的 SHA-256 摘要。
         ///
         /// 同一 Key 的多个 Agent 共享一条系统凭据。
@@ -310,6 +314,31 @@ pub mod async_tool_execution {
         pub agent_message: HasOne<super::agent_message::Entity>,
         #[sea_orm(has_one)]
         pub agent_inbox: HasOne<super::agent_inbox::Entity>,
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub mod usage_statistics {
+    use sea_orm::entity::prelude::*;
+
+    #[sea_orm::model]
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "usage_statistics")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(indexed)]
+        pub created_at: i64,
+        #[sea_orm(indexed)]
+        pub provider_id: String,
+        pub model_id: String,
+        pub prompt_tokens: Option<i64>,
+        pub cache_hit_tokens: Option<i64>,
+        pub cache_miss_tokens: Option<i64>,
+        pub completion_tokens: Option<i64>,
+        pub reasoning_tokens: Option<i64>,
+        pub output_tokens: Option<i64>,
     }
 
     impl ActiveModelBehavior for ActiveModel {}

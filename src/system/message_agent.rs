@@ -585,6 +585,7 @@ mod tests {
                         .unwrap()
                         .to_string_lossy()
                         .into_owned()),
+                    auto_mode: Set(false),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(true),
                     archived: Set(false),

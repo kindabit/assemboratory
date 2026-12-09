@@ -45,6 +45,7 @@ pub fn replace() -> ToolDefinition {
         }),
         exec: Arc::new(exec),
         interact,
+        approval_path: Some(approval_path),
         preflight,
     }
 }
@@ -101,6 +102,11 @@ fn parse_parameters(parameters: &Value) -> Result<ReplaceParameters, String> {
         new_string,
         replace_all,
     })
+}
+
+/// replace 根据自己的参数 schema 提取审批路径。
+fn approval_path(parameters: &Value) -> Option<&Path> {
+    parameters.get("path")?.as_str().map(Path::new)
 }
 
 /// replace 调用需要真实用户审批；参数非法时不发起审批，直接报错

@@ -36,6 +36,7 @@ pub fn write() -> ToolDefinition {
         }),
         exec: Arc::new(exec),
         interact,
+        approval_path: Some(approval_path),
         preflight,
     }
 }
@@ -65,6 +66,11 @@ fn parse_parameters(parameters: &Value) -> Result<WriteParameters, String> {
         _ => return Err("参数 content 非法，content 必须是字符串".to_owned()),
     };
     Ok(WriteParameters { path, content })
+}
+
+/// write 根据自己的参数 schema 提取审批路径。
+fn approval_path(parameters: &Value) -> Option<&Path> {
+    parameters.get("path")?.as_str().map(Path::new)
 }
 
 /// write 调用需要真实用户审批；参数非法时不发起审批，直接报错

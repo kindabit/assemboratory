@@ -153,6 +153,12 @@ fn interaction_error_text(error: &InteractionError) -> Option<String> {
         InteractionError::Aborted { .. } => None,
         InteractionError::NoSuchTool { .. } => Some(NO_SUCH_TOOL_TEXT.to_owned()),
         InteractionError::InvalidParameter { error, .. } => Some(error.clone()),
+        InteractionError::FailToLoadAgentToolPolicy { error, .. } => {
+            Some(format!("读取 Agent 工具交互策略失败：{error}"))
+        }
+        InteractionError::AutoModeInteraction { .. } => {
+            Some("自动模式下无法等待用户交互，请根据现有信息继续执行或说明需要用户协助".to_owned())
+        }
     }
 }
 
@@ -163,7 +169,9 @@ fn preflight_error_text(error: &PreflightError) -> String {
         PreflightError::InvalidParameter { error, .. } | PreflightError::Tool { error, .. } => {
             error.clone()
         }
-        PreflightError::ResultVariantMismatch { .. } => "工具不接受该交互结果（这不是你的问题，这是你所在的运行环境的内部错误）".to_owned(),
+        PreflightError::ResultVariantMismatch { .. } => {
+            "工具不接受该交互结果（这不是你的问题，这是你所在的运行环境的内部错误）".to_owned()
+        }
     }
 }
 

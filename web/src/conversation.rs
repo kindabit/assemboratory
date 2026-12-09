@@ -679,6 +679,9 @@ fn render_usage(usage: Option<&ModelUsage>, finish: Option<&str>) -> String {
             "{} prompt · {} completion tokens",
             usage.prompt_tokens, usage.completion_tokens
         ));
+        if let Some(reasoning_tokens) = usage.reasoning_tokens {
+            text.push_str(&format!(" · {reasoning_tokens} reasoning tokens"));
+        }
     }
     if let Some(finish) = finish {
         if !text.is_empty() {

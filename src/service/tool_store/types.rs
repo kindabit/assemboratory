@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,9 @@ use crate::{System, types::AbstractMedia};
 /// 工具不存在或参数非法时返回 [`InteractionError`]，此时不会发起任何交互
 /// fn(system, agent_id, parameter)
 pub type Interact = fn(System, String, &Value) -> Result<Interaction, InteractionError>;
+
+/// 从审批工具参数中提取需要与 Agent cwd 比较的路径；Shell 等工具不声明此字段。
+pub type ApprovalPath = for<'a> fn(&'a Value) -> Option<&'a Path>;
 
 /// 工具执行前的预检，返回 [`Ok(Some)`] 表示工具不需要再执行，Agent Actor 直接把结果作为 ToolResult
 /// 工具不存在、参数非法、交互结果的变体与交互不匹配或工具自己拒绝交互结果时返回 [`PreflightError`]
@@ -43,6 +46,9 @@ pub struct ToolDefinition {
     pub parameters_schema: Value,
 
     pub interact: Interact,
+
+    /// 各工具根据自己的参数结构提取审批路径；正规化后位于 cwd 内时跳过审批。
+    pub approval_path: Option<ApprovalPath>,
 
     pub preflight: Preflight,
 

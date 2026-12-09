@@ -16,7 +16,7 @@ use super::{
     super::sse_decoder::{SseDecoder, SseEvent},
     super::{CreateStreamRequestError, read_response_body},
     compat::ResponseAdapter,
-    parse_response::{RawUsage, parse_cache_usage, parse_finish_reason},
+    parse_response::{RawUsage, parse_cache_usage, parse_finish_reason, parse_reasoning_usage},
 };
 
 struct ResponseStreamState<S> {
@@ -228,6 +228,7 @@ fn parse_response_data(data: Value) -> Result<Vec<ModelResponseDelta>, CreateStr
             completion_tokens: usage.completion_tokens,
             cache_hit_tokens,
             cache_miss_tokens,
+            reasoning_tokens: parse_reasoning_usage(&usage),
         }));
     }
 
@@ -281,6 +282,29 @@ struct RawStreamFunctionCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_only_chunks_include_reasoning_tokens() {
+        let deltas = parse_response_data(serde_json::json!({
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 30,
+                "prompt_tokens_details": { "cached_tokens": 64 },
+                "completion_tokens_details": { "reasoning_tokens": 12 }
+            }
+        }))
+        .unwrap();
+        assert_eq!(deltas.len(), 1);
+        let ModelResponseDelta::Usage(usage) = &deltas[0] else {
+            panic!("expected a usage delta");
+        };
+        assert_eq!(usage.prompt_tokens, 100);
+        assert_eq!(usage.completion_tokens, 30);
+        assert_eq!(usage.cache_hit_tokens, Some(64));
+        assert_eq!(usage.cache_miss_tokens, Some(36));
+        assert_eq!(usage.reasoning_tokens, Some(12));
+    }
 
     #[test]
     fn rejected_credentials_are_distinct_from_retryable_server_errors() {

@@ -74,6 +74,7 @@ pub fn grep() -> ToolDefinition {
         }),
         exec: Arc::new(exec),
         interact: no_interaction,
+        approval_path: None,
         preflight: no_preflight,
     }
 }

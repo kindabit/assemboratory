@@ -125,6 +125,7 @@ pub(in crate::service::tool_store) fn shell(shells: &[ShellSpec]) -> ToolDefinit
         }),
         exec: Arc::new(exec),
         interact,
+        approval_path: None,
         preflight,
     }
 }

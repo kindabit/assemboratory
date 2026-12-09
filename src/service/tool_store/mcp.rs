@@ -264,6 +264,7 @@ async fn add_server(
             description,
             parameters_schema,
             interact: no_interaction,
+            approval_path: None,
             preflight: no_preflight,
             exec: Arc::new(move |_system, _agent_id, parameter, cancel| {
                 let peer = tool_peer.clone();

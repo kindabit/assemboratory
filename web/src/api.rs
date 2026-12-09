@@ -195,6 +195,12 @@ pub async fn list_agents() -> Result<Vec<Agent>, ApiError> {
     post_empty("/agent/list-agents").await
 }
 
+pub async fn query_usage_statistics(
+    parameter: &crate::models::UsageStatisticsQuery,
+) -> Result<crate::models::UsageStatisticsPage, ApiError> {
+    post_json("/usage-statistics/query-usage-statistics", parameter).await
+}
+
 pub async fn get_snapshot(agent_id: &str) -> Result<AgentSnapshot, ApiError> {
     post_json(
         "/agent/get-agent-snapshot",
@@ -294,6 +300,7 @@ pub async fn config_agent(
     malformed_output_retry: i64,
     cache_heartbeat_interval: i64,
     cache_heartbeat_minimal_context: i64,
+    auto_mode: bool,
 ) -> Result<Agent, ApiError> {
     post_mutation(
         "/agent/config-agent",
@@ -311,6 +318,7 @@ pub async fn config_agent(
                 "malformed_output_retry": malformed_output_retry,
                 "cache_heartbeat_interval": cache_heartbeat_interval,
                 "cache_heartbeat_minimal_context": cache_heartbeat_minimal_context,
+                "auto_mode": auto_mode,
             }
         }),
     )

@@ -405,6 +405,7 @@ async fn every_system_interface_is_available_over_http() {
     );
     assert_eq!(agent["cache_heartbeat_interval"], 5);
     assert_eq!(agent["cache_heartbeat_minimal_context"], 100);
+    assert_eq!(agent["auto_mode"], false);
     assert_eq!(agent["context_size"], 0);
     assert_eq!(agent["max_cache_heartbeat_time"], Value::Null);
     let (status, _) = json_body(
@@ -435,6 +436,7 @@ async fn every_system_interface_is_available_over_http() {
                 "malformed_output_retry": 3,
                 "cache_heartbeat_interval": 5,
                 "cache_heartbeat_minimal_context": 100,
+                "auto_mode": true,
             },
         }),
     )
@@ -445,7 +447,28 @@ async fn every_system_interface_is_available_over_http() {
     assert_eq!(configured["malformed_output_retry"], 3);
     assert_eq!(configured["cache_heartbeat_interval"], 5);
     assert_eq!(configured["cache_heartbeat_minimal_context"], 100);
+    assert_eq!(configured["auto_mode"], true);
     assert_eq!(configured["max_cache_heartbeat_time"], Value::Null);
+
+    let statistics = successful_json(
+        &app,
+        "/usage-statistics/query-usage-statistics",
+        Some(json!({})),
+    )
+    .await;
+    assert!(statistics["rows"].as_array().unwrap().is_empty());
+    assert_eq!(statistics["summary"]["request_count"], 0);
+    assert_eq!(statistics["total"], 0);
+    let (status, _) = json_body(
+        post(
+            &app,
+            "/usage-statistics/query-usage-statistics",
+            Some(json!({ "start_time": 2, "end_time": 1 })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let toggled = successful_json_with_request_id(
         &app,
