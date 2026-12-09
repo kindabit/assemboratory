@@ -12,6 +12,12 @@ agent 权限，工具权限
 
 提示模型新的内置工具和新的 mcp 工具
 
+用模板引擎处理 web_fetch.md
+
+shells: Vec<built_in::shell::ShellSpec>,
+
+leptos 的组件定义能力，能否在某个 crate 里定义组件，然后在另一个 crate 里使用这个组件？（ mcp 配置 ui 界面）
+
 知道当前有哪些异步 shell 的工具
 常驻用户提示词
 用更合理的方式实现 tag
@@ -80,3 +86,13 @@ Pausing 时重试应不应该进入 Paused 状态？
 缓存保活
 自动重试机制孱弱
 多服务器不能互联
+
+# 下一轮重构目标
+
+解决单元测试需要新开接口的问题（污染代码）
+从上到下全都需要访问持久层，工具需要访问，发送请求也要
+辅助模型也要有自己的 Agent Actor ，不然辅助模型没办法执行工具
+模块职责已经开始互相渗透了，由于 provider 访问不了持久层， initial_tools 只能放在 agent actor 里处理，但这本不应该由 agent actor 负责
+工具可能要拿出去做成一个独立的 crate ，工具需要的依赖在污染主 crate 的依赖
+插件化，尤其是 Actor 和缓存保活，应该避免并发，可能需要在 Actor 外面再套一层东西
+把 Actor 再拆细一些？会不会导致对 sqlite 的吞吐量太大？

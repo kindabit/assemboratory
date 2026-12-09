@@ -226,9 +226,7 @@ async fn run_cache_heartbeat(system: &System, agent_id: String) -> Result<(), Ca
             return Ok(());
         }
     };
-    let request =
-        provider::create_stream_request(parameter, system.tool_store(), system.provider_store())
-            .await;
+    let request = provider::create_stream_request(parameter, system.provider_store()).await;
     let mut request = match request {
         Ok(request) => request,
         Err(error) => {

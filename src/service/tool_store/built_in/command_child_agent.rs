@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -42,7 +44,7 @@ pub fn command_child_agent() -> ToolDefinition {
             "required": ["name", "prompt", "is_async"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact: no_interaction,
         preflight: no_preflight,
     }

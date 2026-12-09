@@ -7,7 +7,6 @@ use crate::{
     service::{
         provider::{CreateStreamRequestError, ModelResponseStream, RequestParameterBundle},
         provider_store::types::{Format, Model, Provider},
-        tool_store::ToolStore,
     },
     types::NetworkParameter,
 };
@@ -19,12 +18,11 @@ mod openai_chat_completions;
 pub async fn create_model_response_stream(
     provider: &Provider,
     model: &Model,
-    tool_store: &ToolStore,
     parameter: RequestParameterBundle,
 ) -> Result<ModelResponseStream, CreateStreamRequestError> {
     match parameter.format {
         Format::OpenAIChatCompletions => {
-            openai_chat_completions::request_stream(provider, model, tool_store, parameter).await
+            openai_chat_completions::request_stream(provider, model, parameter).await
         }
     }
 }

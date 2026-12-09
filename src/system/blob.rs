@@ -260,6 +260,7 @@ mod tests {
                     last_inference_request_time: Set(None),
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
+                    initial_tools: Set(serde_json::json!([])),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(false),
                     archived: Set(false),

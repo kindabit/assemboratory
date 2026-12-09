@@ -586,7 +586,7 @@ async fn create_stream_request(
     let parameter = create_request_parameter_bundle(agent, messages, system.provider_store(), None)
         .await
         .map_err(|error| InferenceError::non_retryable(error.to_string()))?;
-    provider::create_stream_request(parameter, system.tool_store(), system.provider_store())
+    provider::create_stream_request(parameter, system.provider_store())
         .await
         .map_err(InferenceError::from_create_error)
 }

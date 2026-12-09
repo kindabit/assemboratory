@@ -1,5 +1,6 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Instant,
 };
 
@@ -69,7 +70,7 @@ pub fn grep() -> ToolDefinition {
             "required": ["pattern"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact: no_interaction,
         preflight: no_preflight,
     }

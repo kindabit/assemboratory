@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, sync::Arc, time::Instant};
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -45,7 +45,7 @@ pub fn glob() -> ToolDefinition {
             "required": ["pattern"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact: no_interaction,
         preflight: no_preflight,
     }

@@ -3,6 +3,7 @@ mod html;
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -62,7 +63,7 @@ pub fn web_fetch() -> ToolDefinition {
             "required": ["url"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact,
         preflight,
     }

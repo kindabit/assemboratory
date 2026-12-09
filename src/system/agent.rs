@@ -140,6 +140,8 @@ impl System {
         let id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
         let provider_store = self.provider_store.clone();
+        let initial_tools = serde_json::to_value(self.tool_store.tool_specs())
+            .expect("tool specs must be serializable");
 
         let model = self
             .persistence
@@ -217,6 +219,7 @@ impl System {
                     last_inference_request_time: Set(None),
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
+                    initial_tools: Set(initial_tools),
                     key_ref: Set(preset.key_ref),
                     actor_running: Set(false),
                     archived: Set(false),
@@ -1069,6 +1072,7 @@ mod tests {
                     last_inference_request_time: Set(None),
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
+                    initial_tools: Set(serde_json::json!([])),
                     key_ref: Set("shared key".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),
@@ -1170,9 +1174,42 @@ mod tests {
         assert_eq!(created.cache_heartbeat_minimal_context, 100);
         assert_eq!(created.context_size, 0);
         assert_eq!(created.max_cache_heartbeat_time, None);
+        let expected_tools = system.tool_store().tool_specs();
+        assert_eq!(created.initial_tools, expected_tools);
         assert_eq!(created.last_inference_request_time, None);
         assert_eq!(created.last_cache_heartbeat_time, None);
         assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
+    }
+
+    #[tokio::test]
+    async fn child_agents_use_current_tools_instead_of_inheriting() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_shared_key_preset(&system).await;
+        let root = system
+            .create_agent("root", "shared key preset")
+            .await
+            .unwrap();
+        system
+            .persistence()
+            .transaction(async |transaction| {
+                entity::agent::ActiveModel {
+                    id: Set(root.id.clone()),
+                    initial_tools: Set(serde_json::json!([])),
+                    ..Default::default()
+                }
+                .update(transaction)
+                .await
+            })
+            .await
+            .unwrap();
+
+        let child = system
+            .create_child_agent(&root.id, "child", "shared key preset")
+            .await
+            .unwrap();
+        let current_tools = system.tool_store().tool_specs();
+        assert_eq!(child.initial_tools, current_tools);
     }
 
     #[tokio::test]

@@ -27,7 +27,7 @@ use crate::{
             ProviderStore, ValidateQuadError,
             types::{Format, Preset},
         },
-        tool_store::ToolStore,
+        tool_store::ToolSpec,
     },
     types::{
         AbstractCotMessage, AbstractMessage, AbstractOutputMessage, AbstractToolCallMessage,
@@ -43,6 +43,8 @@ pub struct RequestParameterBundle {
     pub preset: Preset,
     pub key: String,
     pub messages: Vec<AbstractMessage>,
+    /// 本次请求允许模型看到的工具，Provider 不再读取全局 ToolStore。
+    pub tools: Vec<ToolSpec>,
     pub network_parameter: NetworkParameter,
     /// 仅用于限制辅助请求的输出；正常对话请求为 None。
     pub max_tokens: Option<u32>,
@@ -291,7 +293,6 @@ pub(crate) fn stream_request_with_results_for_test(
 
 pub async fn create_stream_request(
     parameter: RequestParameterBundle,
-    tool_store: &ToolStore,
     provider_store: &ProviderStore,
 ) -> Result<StreamRequest, CreateStreamRequestError> {
     let (provider, model) = provider_store.validate_quad(
@@ -300,10 +301,9 @@ pub async fn create_stream_request(
         parameter.format,
         parameter.preset,
     )?;
-    let stream = create_model_response_stream::create_model_response_stream(
-        provider, model, tool_store, parameter,
-    )
-    .await?;
+    let stream =
+        create_model_response_stream::create_model_response_stream(provider, model, parameter)
+            .await?;
     Ok(StreamRequest {
         stream,
         snapshot: ModelResponseSnapshot {

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, io::ErrorKind, path::Path};
+use std::{borrow::Cow, io::ErrorKind, path::Path, sync::Arc};
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -72,7 +72,7 @@ pub fn edit_line() -> ToolDefinition {
             "required": ["path", "edits"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact,
         preflight,
     }

@@ -1,4 +1,4 @@
-use std::{io::ErrorKind, path::Path};
+use std::{io::ErrorKind, path::Path, sync::Arc};
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -43,7 +43,7 @@ pub fn replace() -> ToolDefinition {
             "required": ["path", "old_string", "new_string"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact,
         preflight,
     }

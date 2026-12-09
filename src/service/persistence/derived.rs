@@ -5,6 +5,7 @@ use crate::{
         agent_actor::AgentActorState,
         persistence::entity,
         provider_store::types::{Format, Preset},
+        tool_store::ToolSpec,
     },
     types::NetworkParameter,
 };
@@ -30,6 +31,7 @@ pub struct AgentSanitized {
     pub last_inference_request_time: Option<i64>,
     pub last_cache_heartbeat_time: Option<i64>,
     pub max_cache_heartbeat_time: Option<i64>,
+    pub initial_tools: Vec<ToolSpec>,
     pub actor_running: bool,
     pub archived: bool,
     pub actor_state: AgentActorState,
@@ -63,6 +65,9 @@ impl From<entity::agent::Model> for AgentSanitized {
             last_inference_request_time: model.last_inference_request_time,
             last_cache_heartbeat_time: model.last_cache_heartbeat_time,
             max_cache_heartbeat_time: model.max_cache_heartbeat_time,
+            initial_tools: serde_json::from_value(model.initial_tools.clone()).unwrap_or_else(
+                |error| panic!("invalid initial_tools {}: {error}", model.initial_tools),
+            ),
             actor_running: model.actor_running,
             archived: model.archived,
             actor_state: AgentActorState::from_string(&model.actor_state)

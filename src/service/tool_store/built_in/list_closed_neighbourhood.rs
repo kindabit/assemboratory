@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -20,7 +22,7 @@ pub fn list_closed_neighbourhood() -> ToolDefinition {
             "type": "object",
             "description": "参数被忽略"
         }),
-        exec,
+        exec: Arc::new(exec),
         interact: no_interaction,
         preflight: no_preflight,
     }

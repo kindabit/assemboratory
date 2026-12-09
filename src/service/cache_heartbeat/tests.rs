@@ -51,6 +51,7 @@ async fn system_with_agent(agent_id: &str) -> System {
                 last_inference_request_time: Set(None),
                 last_cache_heartbeat_time: Set(None),
                 max_cache_heartbeat_time: Set(None),
+                initial_tools: Set(serde_json::json!([])),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),

@@ -50,6 +50,9 @@ pub mod agent {
         /// 缓存保活的绝对截止时间，Unix 毫秒。
         pub max_cache_heartbeat_time: Option<i64>,
 
+        /// Agent 创建时确定的有序 ToolSpec 快照。
+        pub initial_tools: Json,
+
         /// 系统凭据名称，即真实 API Key 的 SHA-256 摘要。
         ///
         /// 同一 Key 的多个 Agent 共享一条系统凭据。

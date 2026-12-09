@@ -89,6 +89,7 @@ async fn system_with_agent(agent_id: &str) -> System {
                 last_inference_request_time: Set(None),
                 last_cache_heartbeat_time: Set(None),
                 max_cache_heartbeat_time: Set(None),
+                initial_tools: Set(serde_json::json!([])),
                 key_ref: Set("unused".to_owned()),
                 actor_running: Set(true),
                 archived: Set(false),
@@ -117,8 +118,8 @@ async fn system_with_agent(agent_id: &str) -> System {
 fn shell_arguments(system: &System, long_running: bool) -> Option<String> {
     let definition = system
         .tool_store()
-        .definitions()
-        .iter()
+        .tool_specs()
+        .into_iter()
         .find(|definition| definition.name == "shell")?;
     let shell = definition.parameters_schema["properties"]["shell"]["enum"][0]
         .as_str()?

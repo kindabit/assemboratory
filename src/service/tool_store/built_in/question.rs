@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -67,7 +69,7 @@ pub fn question() -> ToolDefinition {
             "required": ["questions"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact,
         preflight,
     }

@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use crate::{
     System,
@@ -37,7 +37,7 @@ pub fn read_text() -> ToolDefinition {
             "required": ["path"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact: no_interaction,
         preflight: no_preflight,
     }

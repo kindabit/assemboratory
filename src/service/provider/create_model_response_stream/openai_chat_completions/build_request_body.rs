@@ -5,7 +5,7 @@ use crate::{
     service::{
         provider::CreateStreamRequestError,
         provider_store::types::{Modality, Model, Preset},
-        tool_store::ToolStore,
+        tool_store::ToolSpec,
     },
     types::{
         AbstractCotMessage, AbstractMedia, AbstractMessage, AbstractOutputMessage,
@@ -17,7 +17,7 @@ use crate::{
 /// 连续 Cot、Output 和 ToolCall 会合并成一条 assistant 消息，其他消息的相对顺序保持不变
 pub(super) fn build_request_body(
     model: &Model,
-    tool_store: &ToolStore,
+    tools: &[ToolSpec],
     messages: Vec<AbstractMessage>,
     streaming: bool,
     preset: Preset,
@@ -106,8 +106,7 @@ pub(super) fn build_request_body(
         );
     }
 
-    let tools = tool_store
-        .definitions()
+    let tools = tools
         .iter()
         .map(|tool| {
             json!({
@@ -228,10 +227,35 @@ mod tests {
     use crate::types::AbstractUserMessage;
 
     #[test]
+    fn request_body_uses_only_the_supplied_tool_specs() {
+        let providers = crate::service::provider_store::create_provider_store();
+        let model = &providers.providers()[0].models()[0];
+        let tools = vec![ToolSpec {
+            name: "mcp__demo__echo".to_owned(),
+            description: "Echo input".to_owned(),
+            parameters_schema: json!({"type": "object"}),
+        }];
+        let body = build_request_body(
+            model,
+            &tools,
+            vec![AbstractMessage::User(AbstractUserMessage {
+                text: "hello".to_owned(),
+                media_list: Vec::new(),
+            })],
+            true,
+            Preset::Off,
+            None,
+        )
+        .unwrap();
+        assert_eq!(body["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(body["tools"][0]["function"]["name"], "mcp__demo__echo");
+    }
+
+    #[test]
     fn max_tokens_is_limited_to_auxiliary_requests() {
         let providers = crate::service::provider_store::create_provider_store();
         let model = &providers.providers()[0].models()[0];
-        let tools = crate::service::tool_store::create_tool_store();
+        let tools = Vec::new();
         let messages = || {
             vec![AbstractMessage::User(AbstractUserMessage {
                 text: "hello".to_owned(),

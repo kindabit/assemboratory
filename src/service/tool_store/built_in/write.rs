@@ -1,4 +1,4 @@
-use std::{io::ErrorKind, path::Path};
+use std::{io::ErrorKind, path::Path, sync::Arc};
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -34,7 +34,7 @@ pub fn write() -> ToolDefinition {
             "required": ["path", "content"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact,
         preflight,
     }

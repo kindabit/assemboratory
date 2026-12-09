@@ -119,6 +119,13 @@ impl Default for NetworkParameter {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters_schema: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: String,
     #[serde(default)]
@@ -143,6 +150,7 @@ pub struct Agent {
     pub last_inference_request_time: Option<i64>,
     pub last_cache_heartbeat_time: Option<i64>,
     pub max_cache_heartbeat_time: Option<i64>,
+    pub initial_tools: Vec<ToolSpec>,
     pub actor_running: bool,
     pub archived: bool,
     pub actor_state: ActorState,

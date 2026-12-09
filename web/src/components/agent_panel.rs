@@ -1218,6 +1218,7 @@ mod tests {
             last_inference_request_time: None,
             last_cache_heartbeat_time: None,
             max_cache_heartbeat_time: None,
+            initial_tools: Vec::new(),
             actor_running: false,
             archived,
             actor_state: ActorState::NoActor,

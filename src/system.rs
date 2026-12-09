@@ -69,10 +69,19 @@ impl System {
         let persistence = persistence::create_persistence(database_url)
             .await
             .map_err(NewError::FailToCreatePersistenceHandle)?;
+        // 单元测试注入空配置，避免读取开发者的 mcp.json 或访问真实网络。
+        let mcp_config_path = if cfg!(test) {
+            None
+        } else {
+            Some(std::path::Path::new("mcp.json"))
+        };
+        let tool_store = tool_store::create_tool_store(mcp_config_path)
+            .await
+            .map_err(NewError::FailToCreateToolStore)?;
         let system = Self {
             locks: SystemLocks::new(),
             persistence,
-            tool_store: Arc::new(tool_store::create_tool_store()),
+            tool_store: Arc::new(tool_store),
             async_tool_supervisor: Arc::new(OnceLock::new()),
             provider_store: Arc::new(provider_store::create_provider_store()),
             agent_command_hub: Arc::new(AgentCommandHub::new()),
@@ -300,6 +309,7 @@ impl System {
         self.tool_store().abort_interactions().await;
         // 中止异步工具且不投递结果；其 Shell 进程树由工具 Future 的 Drop 清理。
         self.async_tool_supervisor().shutdown().await;
+        self.tool_store().shutdown_mcp().await;
         self.agent_command_hub.clear_all().await;
         self.agent_event_hub.close_all().await;
         if let Err(error) = self.persistence.close().await {
@@ -411,6 +421,8 @@ pub enum NewError {
     #[error(transparent)]
     FailToCreatePersistenceHandle(persistence::CreateHandleError),
     #[error(transparent)]
+    FailToCreateToolStore(tool_store::CreateToolStoreError),
+    #[error(transparent)]
     FailToLoadAgents(sea_orm::DbErr),
     #[error(transparent)]
     FailToClearAgentError(sea_orm::DbErr),
@@ -511,6 +523,7 @@ mod tests {
                     last_inference_request_time: Set(None),
                     last_cache_heartbeat_time: Set(None),
                     max_cache_heartbeat_time: Set(None),
+                    initial_tools: Set(serde_json::json!([])),
                     key_ref: Set("unused".to_owned()),
                     actor_running: Set(actor_running),
                     archived: Set(archived),

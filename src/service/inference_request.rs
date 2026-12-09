@@ -9,6 +9,7 @@ use crate::{
             types::{Format, Preset},
         },
         secret_store,
+        tool_store::ToolSpec,
     },
     types::{
         AbstractCotMessage, AbstractMedia, AbstractMessage, AbstractMessageType,
@@ -23,6 +24,8 @@ pub(crate) enum CreateRequestParameterBundleError {
     InvalidParameter(String),
     #[error("failed to get provider API key: {0}")]
     FailToGetKey(#[from] secret_store::GetError),
+    #[error("invalid initial_tools: {0}")]
+    InvalidInitialTools(serde_json::Error),
 }
 
 /// 将 Agent 配置和持久化历史装配为 Provider 所需的参数，不执行任何推理请求。
@@ -67,6 +70,8 @@ pub(crate) async fn create_request_parameter_bundle(
         .collect::<Result<Vec<_>, _>>()
         .map_err(CreateRequestParameterBundleError::InvalidParameter)?;
     let key = secret_store::get(&agent.key_ref).await?;
+    let tools = serde_json::from_value::<Vec<ToolSpec>>(agent.initial_tools.clone())
+        .map_err(CreateRequestParameterBundleError::InvalidInitialTools)?;
 
     Ok(RequestParameterBundle {
         provider_id: agent.provider_id,
@@ -75,6 +80,7 @@ pub(crate) async fn create_request_parameter_bundle(
         preset,
         key,
         messages,
+        tools,
         network_parameter,
         max_tokens,
     })

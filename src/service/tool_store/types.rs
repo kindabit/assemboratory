@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,12 +20,23 @@ pub type Interact = fn(System, String, &Value) -> Result<Interaction, Interactio
 pub type Preflight =
     fn(System, String, &Value, InteractionResult) -> Result<Option<RawToolResult>, PreflightError>;
 
-/// 准备一次工具执行。真正的同步或异步工作由返回的 Future 完成
-/// fn(system, agent_id, parameter, cancel token)
-pub type Exec = fn(System, String, Value, CancellationToken) -> ToolExecOutcome;
+/// 准备一次工具执行。真正的同步或异步工作由返回的 Future 完成。
+/// 使用 Arc 闭包让动态工具可以捕获自己的客户端和远端工具名。
+pub type Exec = Arc<
+    dyn Fn(System, String, Value, CancellationToken) -> ToolExecOutcome + Send + Sync + 'static,
+>;
+
+/// 一次推理请求所需的工具元数据，不包含任何执行行为或客户端。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters_schema: Value,
+}
 
 pub struct ToolDefinition {
     pub name: String,
+
     pub description: String,
 
     // 描述工具参数的 json schema
@@ -34,6 +47,16 @@ pub struct ToolDefinition {
     pub preflight: Preflight,
 
     pub exec: Exec,
+}
+
+impl ToolDefinition {
+    pub fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            parameters_schema: self.parameters_schema.clone(),
+        }
+    }
 }
 
 pub struct RawToolResult {

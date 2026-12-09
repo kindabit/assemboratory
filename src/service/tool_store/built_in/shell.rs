@@ -1,4 +1,4 @@
-use std::process::Stdio;
+use std::{process::Stdio, sync::Arc};
 
 use serde_json::{Value, json};
 use tokio::{io::AsyncReadExt, process::Command};
@@ -118,7 +118,7 @@ pub(in crate::service::tool_store) fn shell(shells: &[ShellSpec]) -> ToolDefinit
             "required": ["shell", "command", "is_async"],
             "additionalProperties": false
         }),
-        exec,
+        exec: Arc::new(exec),
         interact,
         preflight,
     }

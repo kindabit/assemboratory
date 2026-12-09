@@ -4,11 +4,13 @@
 //! 交互未结算时进程直接退出不会留下任何需要清理的东西。
 
 mod built_in;
+mod mcp;
 mod types;
 mod util;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    path::Path,
     sync::atomic::{AtomicI64, Ordering},
 };
 
@@ -19,11 +21,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{System, service::agent_event_hub::AgentEvent};
 
+pub use mcp::InitializeMcpToolsError;
 pub use types::*;
 pub(crate) use util::*;
 
 pub struct ToolStore {
     definitions: Vec<ToolDefinition>,
+
+    mcp_clients: Vec<mcp::McpClient>,
+
     shells: Vec<built_in::shell::ShellSpec>,
 
     /// 指定 agent 有一系列正在等待处理的交互
@@ -35,8 +41,9 @@ pub struct ToolStore {
 }
 
 impl ToolStore {
-    pub fn definitions(&self) -> &[ToolDefinition] {
-        &self.definitions
+    /// 创建 Agent 时快照当前全部工具元数据，之后的推理请求不再查询 ToolStore。
+    pub fn tool_specs(&self) -> Vec<ToolSpec> {
+        self.definitions.iter().map(ToolDefinition::spec).collect()
     }
 
     /// 准备指定名称的工具调用，由 Agent Actor 决定如何驱动返回的执行方式。
@@ -212,6 +219,12 @@ impl ToolStore {
         self.interactions.lock().await.clear();
     }
 
+    pub(crate) async fn shutdown_mcp(&self) {
+        for client in &self.mcp_clients {
+            client.shutdown().await;
+        }
+    }
+
     /// 登记一条等待结算的交互并发布 AgentEvent::NewInteraction 事件
     ///
     /// 事件无法送达时交互继续保留并等待结算，用户下一次打开页面时可以从快照里看到它
@@ -313,7 +326,7 @@ pub(in crate::service) fn tool_title(parameter: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub fn create_tool_store() -> ToolStore {
+pub(crate) fn create_builtin_tool_store() -> ToolStore {
     // 只在 System 启动时探测 Shell，并将实际可用的类型填进工具描述。
     let shells = built_in::shell::detect_shells();
     ToolStore {
@@ -333,10 +346,36 @@ pub fn create_tool_store() -> ToolStore {
             built_in::web_fetch::web_fetch(),
             built_in::question::question(),
         ],
+        mcp_clients: Vec::new(),
         shells,
         interactions: Mutex::new(HashMap::new()),
         next_interaction_id: AtomicI64::new(1),
     }
+}
+
+pub async fn create_tool_store(path: Option<&Path>) -> Result<ToolStore, CreateToolStoreError> {
+    let mut store = create_builtin_tool_store();
+    let (mcp_clients, dynamic_definitions) = match path {
+        Some(path) => mcp::initialize_mcp_tools(path).await?,
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut names: HashSet<String> = store
+        .definitions
+        .iter()
+        .map(|definition| definition.name.clone())
+        .collect();
+    for definition in dynamic_definitions {
+        if !names.insert(definition.name.clone()) {
+            let name = definition.name.clone();
+            for client in &mcp_clients {
+                client.shutdown().await;
+            }
+            return Err(CreateToolStoreError::DuplicateToolName { name });
+        }
+        store.definitions.push(definition);
+    }
+    store.mcp_clients = mcp_clients;
+    Ok(store)
 }
 
 #[derive(Error, Debug)]
@@ -387,6 +426,14 @@ pub enum ResolveInteractionError {
     },
 }
 
+#[derive(Error, Debug)]
+pub enum CreateToolStoreError {
+    #[error(transparent)]
+    InitializeMcpTools(#[from] InitializeMcpToolsError),
+    #[error("duplicate tool name: {name}")]
+    DuplicateToolName { name: String },
+}
+
 #[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Duration};
@@ -396,24 +443,31 @@ mod tests {
     use super::*;
     use crate::service::agent_event_hub::AgentEvent;
 
-    fn store_with_exec(exec: Exec) -> ToolStore {
+    type TestExec = fn(System, String, Value, CancellationToken) -> ToolExecOutcome;
+
+    fn store_with_exec(exec: TestExec) -> ToolStore {
         store_with_definition(exec, no_interaction, no_preflight)
     }
 
-    fn store_with_exec_and_interact(exec: Exec, interact: Interact) -> ToolStore {
+    fn store_with_exec_and_interact(exec: TestExec, interact: Interact) -> ToolStore {
         store_with_definition(exec, interact, no_preflight)
     }
 
-    fn store_with_definition(exec: Exec, interact: Interact, preflight: Preflight) -> ToolStore {
+    fn store_with_definition(
+        exec: TestExec,
+        interact: Interact,
+        preflight: Preflight,
+    ) -> ToolStore {
         ToolStore {
             definitions: vec![ToolDefinition {
                 name: "panic_tool".to_owned(),
                 description: String::new(),
                 parameters_schema: Value::Null,
-                exec,
+                exec: Arc::new(exec),
                 interact,
                 preflight,
             }],
+            mcp_clients: Vec::new(),
             shells: Vec::new(),
             interactions: Mutex::new(HashMap::new()),
             next_interaction_id: AtomicI64::new(1),
@@ -641,13 +695,14 @@ mod tests {
 
     #[tokio::test]
     async fn returns_tool_parameter_errors_as_errors() {
-        let error = execute_sync_error(&create_tool_store(), "read_text", Value::Null).await;
+        let error =
+            execute_sync_error(&create_builtin_tool_store(), "read_text", Value::Null).await;
         assert_eq!(error, "参数非法，工具参数必须是 JSON 对象");
     }
 
     #[test]
     fn registers_agent_and_local_tools() {
-        let store = create_tool_store();
+        let store = create_builtin_tool_store();
         for expected in [
             "list_agent_presets",
             "list_closed_neighbourhood",
@@ -666,12 +721,20 @@ mod tests {
         ] {
             assert!(
                 store
-                    .definitions()
+                    .definitions
                     .iter()
                     .any(|definition| definition.name == expected),
                 "missing tool {expected}"
             );
         }
+    }
+
+    #[test]
+    fn captures_all_current_tool_specs_in_definition_order() {
+        let store = create_builtin_tool_store();
+        let specs = store.tool_specs();
+        let expected: Vec<_> = store.definitions.iter().map(ToolDefinition::spec).collect();
+        assert_eq!(specs, expected);
     }
 
     #[tokio::test]
