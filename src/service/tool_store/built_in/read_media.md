@@ -4,7 +4,7 @@
 
 你能读取媒体文件不代表你就能理解文件内容，请根据你实际能接受的输入模态读取文件
 
-单个媒体文件的大小上限：视频为 ${max_video_media_size} ，图片和音频为 ${max_other_media_size} ，超过上限的文件无法读取
+单个媒体文件的大小上限：视频为 {{ max_video_media_size }} ，图片和音频为 {{ max_other_media_size }} ，超过上限的文件无法读取
 
 # 参数
 

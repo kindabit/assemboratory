@@ -1,2 +1,2 @@
-（智能体：${level}/${name}）
-${body}
+（智能体：{{ level }}/{{ name }}）
+{{ body }}

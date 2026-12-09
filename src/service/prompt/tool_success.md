@@ -1,2 +1,2 @@
-（工具执行成功：${name}${title}）
-${body}
+（工具执行成功：{{ name }}{{ title }}）
+{{ body }}

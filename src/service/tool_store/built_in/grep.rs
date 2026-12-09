@@ -29,15 +29,17 @@ const MAX_LINE_CHARS: usize = 2000;
 pub fn grep() -> ToolDefinition {
     ToolDefinition {
         name: "grep".to_owned(),
-        description: include_str!("./grep.md")
-            .replace("${default_limit}", &DEFAULT_SEARCH_LIMIT.to_string())
-            .replace("${max_limit}", &MAX_SEARCH_LIMIT.to_string())
-            .replace("${max_file_size}", &format_file_size(MAX_FILE_BYTES))
-            .replace("${max_line_chars}", &MAX_LINE_CHARS.to_string())
-            .replace(
-                "${search_timeout_minutes}",
-                &(SEARCH_TIMEOUT.as_secs() / 60).to_string(),
-            ),
+        description: crate::service::prompt::render_template(
+            "tool_store/built_in/grep.md",
+            include_str!("./grep.md"),
+            minijinja::context! {
+                default_limit => DEFAULT_SEARCH_LIMIT,
+                max_limit => MAX_SEARCH_LIMIT,
+                max_file_size => format_file_size(MAX_FILE_BYTES),
+                max_line_chars => MAX_LINE_CHARS,
+                search_timeout_minutes => SEARCH_TIMEOUT.as_secs() / 60,
+            },
+        ),
         parameters_schema: json!({
             "type": "object",
             "properties": {
@@ -513,7 +515,7 @@ mod tests {
     #[test]
     fn description_is_filled_from_search_constants() {
         let definition = grep();
-        assert!(!definition.description.contains("${"));
+        assert!(!definition.description.contains("{{"));
         assert!(
             definition
                 .description

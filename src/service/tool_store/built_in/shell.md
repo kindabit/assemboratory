@@ -8,7 +8,7 @@
 
 # 参数
 
-shell ：shell 的类型，字符串，必填，可用的 shell 类型有 ${shell_type}
+shell ：shell 的类型，字符串，必填，可用的 shell 类型有 {{ shell_type }}
 command ：在 shell 中执行的命令，字符串，必填
 is_async ：是否以异步方式执行工具， true 或 false ，必填，当你需要在 shell 命令执行过程中与之并行工作时，可以选择以异步方式启动
 title ：异步工具的标题，字符串，当 is_async 为 true 时必填，用几个词简短描述该异步工具调用，用于区分多个同名异步工具

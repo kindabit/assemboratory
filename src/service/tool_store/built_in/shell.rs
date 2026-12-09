@@ -93,7 +93,11 @@ pub(in crate::service::tool_store) fn shell(shells: &[ShellSpec]) -> ToolDefinit
     let shell_names: Vec<_> = shells.iter().map(|shell| shell.name.clone()).collect();
     ToolDefinition {
         name: "shell".to_owned(),
-        description: include_str!("./shell.md").replace("${shell_type}", &available),
+        description: crate::service::prompt::render_template(
+            "tool_store/built_in/shell.md",
+            include_str!("./shell.md"),
+            minijinja::context! { shell_type => available },
+        ),
         parameters_schema: json!({
             "type": "object",
             "properties": {
@@ -685,7 +689,7 @@ mod tests {
     fn description_is_filled_from_detected_shells() {
         let shells = detect_shells();
         let definition = shell(&shells);
-        assert!(!definition.description.contains("${shell_type}"));
+        assert!(!definition.description.contains("{{ shell_type }}"));
         for shell in shells {
             assert!(definition.description.contains(&shell.name));
         }

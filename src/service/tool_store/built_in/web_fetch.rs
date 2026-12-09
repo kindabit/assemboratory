@@ -46,11 +46,14 @@ const REDIRECT_STATUSES: [StatusCode; 5] = [
 pub fn web_fetch() -> ToolDefinition {
     ToolDefinition {
         name: "web_fetch".to_owned(),
-        description: include_str!("./web_fetch.md")
-            .replace("${max_rows - 2}", &(MAX_ROWS - 2).to_string())
-            .replace("${max_rows - 1}", &(MAX_ROWS - 1).to_string())
-            .replace("${max_rows}", &MAX_ROWS.to_string())
-            .replace("${max_chars_per_row}", &MAX_CHARS_PER_ROW.to_string()),
+        description: crate::service::prompt::render_template(
+            "tool_store/built_in/web_fetch.md",
+            include_str!("./web_fetch.md"),
+            minijinja::context! {
+                max_rows => MAX_ROWS,
+                max_chars_per_row => MAX_CHARS_PER_ROW,
+            },
+        ),
         parameters_schema: json!({
             "type": "object",
             "properties": {
@@ -483,9 +486,12 @@ mod tests {
         assert!(parse_parameters(&json!({"url": "a", "other": 1}), true).is_err());
 
         let description = web_fetch().description;
-        assert!(!description.contains("${"));
+        assert!(!description.contains("{{"));
         assert!(description.contains("前 100 行"));
         assert!(description.contains("1000 个字符"));
+        assert!(description.contains("第 98 行"));
+        assert!(description.contains("第 99 行"));
+        assert!(description.contains("第 100 行"));
     }
 
     #[tokio::test]

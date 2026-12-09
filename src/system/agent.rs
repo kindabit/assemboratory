@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use sea_orm::{
     ActiveModelTrait,
     ActiveValue::{NotSet, Set},
-    ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, TransactionError,
+    ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder, TransactionError,
     sea_query::Query,
 };
 use serde::Deserialize;
@@ -22,6 +22,7 @@ use crate::{
         agent_command_hub::CreateQueueError,
         agent_event_hub::CreateTopicError,
         persistence::{derived::AgentSanitized, entity},
+        prompt::SystemPromptAgentPreset,
         provider_store::{
             ValidateQuadError,
             types::{Format, Preset},
@@ -238,6 +239,17 @@ impl System {
                     .ok_or_else(|| CreateAgentError::AgentPresetNotFound {
                         name: agent_preset_name.clone(),
                     })?;
+                let agent_presets = entity::agent_preset::Entity::find()
+                    .order_by_asc(entity::agent_preset::Column::Name)
+                    .all(transaction)
+                    .await?;
+                let system_prompt_presets = agent_presets
+                    .iter()
+                    .map(|preset| SystemPromptAgentPreset {
+                        name: &preset.name,
+                        description: &preset.description,
+                    })
+                    .collect::<Vec<_>>();
                 // 预设由 upsert_agent_preset 校验过四元组，查不到模型说明预设创建流程有缺陷。
                 let input_modalities = provider_store
                     .input_modalities(&preset.provider_id, &preset.model_id)
@@ -284,6 +296,7 @@ impl System {
                         &model.name,
                         input_modalities,
                         &model.cwd,
+                        &system_prompt_presets,
                     ))),
                     tool_call_id: Set(None),
                     tool_name: Set(None),
@@ -1424,6 +1437,10 @@ mod tests {
             let normalized = text.replace(char::is_whitespace, "");
             assert!(normalized.contains(expected), "{preset}: {text}");
             assert!(!normalized.contains(unexpected), "{preset}: {text}");
+            assert!(text.contains("以下是当前已有的预设"), "{text}");
+            let image_position = text.find("## image preset").unwrap();
+            let text_position = text.find("## text preset").unwrap();
+            assert!(image_position < text_position, "{text}");
         }
     }
 

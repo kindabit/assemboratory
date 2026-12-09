@@ -24,6 +24,7 @@ keyring = { version = "3.6.3", features = ["windows-native", "apple-native", "sy
 lol_html = "3.0.3"
 mime = "0.3"
 mime_guess = "2"
+minijinja = { version = "3", features = ["serde"] }
 rand = "0.10.4"
 reqwest = { version = "0.13.5", features = ["json", "stream"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }

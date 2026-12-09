@@ -19,15 +19,14 @@ use crate::{
 pub fn read_media() -> ToolDefinition {
     ToolDefinition {
         name: "read_media".to_owned(),
-        description: include_str!("./read_media.md")
-            .replace(
-                "${max_video_media_size}",
-                &format_media_size(MAX_VIDEO_MEDIA_SIZE),
-            )
-            .replace(
-                "${max_other_media_size}",
-                &format_media_size(MAX_OTHER_MEDIA_SIZE),
-            ),
+        description: crate::service::prompt::render_template(
+            "tool_store/built_in/read_media.md",
+            include_str!("./read_media.md"),
+            minijinja::context! {
+                max_video_media_size => format_media_size(MAX_VIDEO_MEDIA_SIZE),
+                max_other_media_size => format_media_size(MAX_OTHER_MEDIA_SIZE),
+            },
+        ),
         parameters_schema: json!({
             "type": "object",
             "properties": {
@@ -193,7 +192,7 @@ mod tests {
     #[test]
     fn description_states_the_shared_size_limits() {
         let definition = read_media();
-        assert!(!definition.description.contains("${"));
+        assert!(!definition.description.contains("{{"));
         assert!(
             definition
                 .description

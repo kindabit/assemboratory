@@ -1,2 +1,2 @@
-（工具被拒绝：${name}${title}）
-${body}
+（工具被拒绝：{{ name }}{{ title }}）
+{{ body }}

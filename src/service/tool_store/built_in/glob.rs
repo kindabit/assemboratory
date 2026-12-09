@@ -23,9 +23,14 @@ use super::search::{
 pub fn glob() -> ToolDefinition {
     ToolDefinition {
         name: "glob".to_owned(),
-        description: include_str!("./glob.md")
-            .replace("${default_limit}", &DEFAULT_SEARCH_LIMIT.to_string())
-            .replace("${max_limit}", &MAX_SEARCH_LIMIT.to_string()),
+        description: crate::service::prompt::render_template(
+            "tool_store/built_in/glob.md",
+            include_str!("./glob.md"),
+            minijinja::context! {
+                default_limit => DEFAULT_SEARCH_LIMIT,
+                max_limit => MAX_SEARCH_LIMIT,
+            },
+        ),
         parameters_schema: json!({
             "type": "object",
             "properties": {
@@ -243,7 +248,7 @@ mod tests {
     #[test]
     fn description_is_filled_from_search_constants() {
         let definition = glob();
-        assert!(!definition.description.contains("${"));
+        assert!(!definition.description.contains("{{"));
         assert!(
             definition
                 .description
