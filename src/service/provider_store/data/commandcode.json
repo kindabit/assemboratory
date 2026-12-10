@@ -18,7 +18,6 @@
             "input_modalities": ["Text", "Image"],
             "output_modalities": ["Text"],
             "context_limit": 1000000,
-            "manufacturer_tag": "Deepseek",
             "model_tag": "DeepseekFlash"
         },
         {
@@ -35,7 +34,6 @@
             "input_modalities": ["Text", "Image"],
             "output_modalities": ["Text"],
             "context_limit": 1048576,
-            "manufacturer_tag": "ZAi",
             "model_tag": "GlmFlash"
         },
         {
@@ -50,7 +48,6 @@
             "input_modalities": ["Text"],
             "output_modalities": ["Text"],
             "context_limit": 262144,
-            "manufacturer_tag": "InclusionAi",
             "model_tag": "LingFlash"
         }
     ],

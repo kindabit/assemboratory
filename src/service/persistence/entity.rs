@@ -11,6 +11,9 @@ pub mod agent {
         pub parent_id: Option<String>,
         pub name: String,
 
+        /// 会话 id ，创建 agent 时分配
+        pub session_id: String,
+
         pub provider_id: String,
         pub model_id: String,
         pub format: String,

@@ -96,9 +96,10 @@ impl ProviderStore {
 }
 
 pub fn create_provider_store() -> ProviderStore {
-    ProviderStore::new(vec![Provider::new(include_str!(
-        "./provider_store/data/commandcode.json"
-    ))])
+    ProviderStore::new(vec![
+        Provider::new(include_str!("./provider_store/data/commandcode.json")),
+        Provider::new(include_str!("./provider_store/data/opencode_go.json")),
+    ])
 }
 
 #[derive(Clone, Debug, Error)]
@@ -135,4 +136,41 @@ pub enum ValidateQuadError {
         model_id: String,
         preset: Preset,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_go_metadata_is_registered() {
+        let store = create_provider_store();
+        let (provider, model) = store
+            .validate_quad(
+                "opencode_go",
+                "deepseek-v4.1-flash",
+                Format::OpenAIChatCompletions,
+                Preset::High,
+            )
+            .unwrap();
+
+        assert_eq!(model.name(), "DeepSeek V4.1 Flash 1017");
+        assert_eq!(
+            model.presets(),
+            &[Preset::Off, Preset::Low, Preset::High, Preset::Max]
+        );
+        assert_eq!(
+            provider.get_endpoint(Format::OpenAIChatCompletions),
+            Some("https://opencode.ai/inference/go/openai/v1/chat/completions")
+        );
+        assert!(matches!(
+            store.validate_quad(
+                "opencode_go",
+                "deepseek-v4.1-flash",
+                Format::OpenAIChatCompletions,
+                Preset::Medium,
+            ),
+            Err(ValidateQuadError::UnsupportedPreset { .. })
+        ));
+    }
 }

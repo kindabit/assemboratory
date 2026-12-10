@@ -186,6 +186,7 @@ impl System {
         let agent_name = agent_name.to_owned();
         let agent_preset_name = agent_preset_name.to_owned();
         let id = uuid::Uuid::new_v4().to_string();
+        let session_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
         let provider_store = self.provider_store.clone();
         let initial_tools = serde_json::to_value(self.tool_store.tool_specs())
@@ -269,6 +270,7 @@ impl System {
                     id: Set(id),
                     parent_id: Set(parent_agent_id),
                     name: Set(agent_name),
+                    session_id: Set(session_id),
                     provider_id: Set(preset.provider_id),
                     model_id: Set(preset.model_id),
                     format: Set(preset.format),
@@ -1204,6 +1206,7 @@ mod tests {
                     id: Set(id.clone()),
                     parent_id: Set(None),
                     name: Set("test agent".to_owned()),
+                    session_id: Set("test-session".to_owned()),
                     provider_id: Set("unused".to_owned()),
                     model_id: Set("unused".to_owned()),
                     format: Set(Format::OpenAIChatCompletions.to_string()),
@@ -1370,6 +1373,37 @@ mod tests {
             directory.path()
         );
         assert_eq!(stored_agent(&system, &created.id).await.name, "agent");
+    }
+
+    #[tokio::test]
+    async fn create_agent_assigns_unique_persistent_session_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let system = System::new(&database_url(&directory)).await.unwrap();
+        insert_shared_key_preset(&system).await;
+        let root = system
+            .create_agent(
+                "root",
+                "shared key preset",
+                directory.path().to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let child = system
+            .create_child_agent(&root.id, "child", "shared key preset")
+            .await
+            .unwrap();
+
+        let stored_root = stored_agent(&system, &root.id).await;
+        let stored_child = stored_agent(&system, &child.id).await;
+        assert!(uuid::Uuid::parse_str(&stored_root.session_id).is_ok());
+        assert!(uuid::Uuid::parse_str(&stored_child.session_id).is_ok());
+        assert_ne!(stored_root.session_id, stored_root.id);
+        assert_ne!(stored_child.session_id, stored_child.id);
+        assert_ne!(stored_root.session_id, stored_child.session_id);
+        assert_eq!(
+            stored_agent(&system, &root.id).await.session_id,
+            stored_root.session_id
+        );
     }
 
     #[tokio::test]

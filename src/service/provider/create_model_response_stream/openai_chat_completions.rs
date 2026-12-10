@@ -21,6 +21,7 @@ pub(super) async fn request_stream(
     let RequestParameterBundle {
         preset,
         key,
+        session_id,
         messages,
         tools,
         network_parameter,
@@ -42,6 +43,7 @@ pub(super) async fn request_stream(
     compat::adapt_request(
         provider.provider_tag(),
         model.model_tag(),
+        &session_id,
         &mut headers,
         &mut body,
     )?;

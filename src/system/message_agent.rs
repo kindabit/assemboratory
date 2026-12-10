@@ -559,6 +559,7 @@ mod tests {
                     id: Set("agent".to_owned()),
                     parent_id: Set(None),
                     name: Set("test agent".to_owned()),
+                    session_id: Set("test-session".to_owned()),
                     provider_id: Set("commandcode".to_owned()),
                     model_id: Set("deepseek/deepseek-v4.1-flash".to_owned()),
                     format: Set(Format::OpenAIChatCompletions.to_string()),

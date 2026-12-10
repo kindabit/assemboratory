@@ -152,6 +152,7 @@ mod tests {
                     id: Set(id.clone()),
                     parent_id: Set(None),
                     name: Set("test agent".to_owned()),
+                    session_id: Set("test-session".to_owned()),
                     provider_id: Set("unused".to_owned()),
                     model_id: Set("unused".to_owned()),
                     format: Set(Format::OpenAIChatCompletions.to_string()),

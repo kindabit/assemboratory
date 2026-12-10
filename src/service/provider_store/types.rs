@@ -5,13 +5,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum ProviderTag {
     CommandCode,
-}
-
-#[derive(Clone, Copy, Serialize, Deserialize)]
-pub enum ManufacturerTag {
-    Deepseek,
-    ZAi,
-    InclusionAi,
+    OpencodeGo,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -133,7 +127,6 @@ pub struct Model {
     input_modalities: Vec<Modality>,
     output_modalities: Vec<Modality>,
     context_limit: i32,
-    manufacturer_tag: ManufacturerTag,
     model_tag: ModelTag,
 }
 
@@ -164,10 +157,6 @@ impl Model {
 
     pub fn context_limit(&self) -> i32 {
         self.context_limit
-    }
-
-    pub fn manufacturer_tag(&self) -> ManufacturerTag {
-        self.manufacturer_tag
     }
 
     pub fn model_tag(&self) -> ModelTag {

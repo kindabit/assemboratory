@@ -5,10 +5,14 @@ agent 权限，工具权限，动态工具权限（这套东西可能没有这�
 服务端设置（工具是否需要审批）
 跨 Agent 的自动注入的用户提示词
 
-auto
-审批
-统计
-opencode go
+[x] auto
+[x] 审批
+[x] 统计
+支持：
+    opencode go （opencode go 的特殊请求头 x-opencode-session）
+    kimi code
+    minimax
+    deepseek
 
 agent 之间的可见性， agent 之间互相发送消息
 ~~WebFetch~~ 、 ~~Grep~~ 、 ~~Glob~~ 、 ~~Replace~~ 、 ~~Write~~ 、 WebSearch 、 ~~Question~~ 、 Skill 、 MCP 、 Automation 、 Todo
@@ -26,12 +30,7 @@ shells 是否可以用常量替代？需要在运行时探测
 leptos 的组件定义能力，能否在某个 crate 里定义组件，然后在另一个 crate 里使用这个组件？（ mcp 配置 ui 界面）
 
 知道当前有哪些异步 shell 的工具正在运行，给模型取消某个 shell 的能力
-用更合理的方式实现 tag
-支持：
-    opencode go （opencode go 的特殊请求头 x-opencode-session）
-    kimi code
-    minimax
-    deepseek
+[x] 用更合理的方式实现 tag
 用 json schema 库去定义参数并对参数进行校验
 
 [-] 异步工具调用，通知机制， Stop 取消机制，如何处理 Pause

@@ -38,6 +38,8 @@ use crate::{
 
 pub struct RequestParameterBundle {
     pub provider_id: String,
+    /// Agent 的稳定会话标识，供需要会话请求头的 Provider 使用。
+    pub session_id: String,
     pub model_id: String,
     pub format: Format,
     pub preset: Preset,
@@ -328,6 +330,8 @@ pub enum CreateStreamRequestError {
     FailToCreateHttpClient(reqwest::Error),
     #[error("invalid api key")]
     InvalidApiKey,
+    #[error("invalid session id header")]
+    InvalidSessionIdHeader,
     #[error("request timeout")]
     RequestTimeout,
     #[error("connection error: {url}")]

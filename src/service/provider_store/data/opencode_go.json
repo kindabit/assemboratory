@@ -1,0 +1,27 @@
+{
+    "id": "opencode_go",
+    "name": "Opencode Go",
+    "models": [
+        {
+            "id": "deepseek-v4.1-flash",
+            "name": "DeepSeek V4.1 Flash 1017",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Off",
+                "Low",
+                "High",
+                "Max"
+            ],
+            "input_modalities": ["Text", "Image"],
+            "output_modalities": ["Text"],
+            "context_limit": 1000000,
+            "model_tag": "DeepseekFlash"
+        }
+    ],
+    "endpoints": {
+        "OpenAIChatCompletions": "https://opencode.ai/inference/go/openai/v1/chat/completions"
+    },
+    "provider_tag": "OpencodeGo"
+}

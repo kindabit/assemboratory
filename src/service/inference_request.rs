@@ -75,6 +75,7 @@ pub(crate) async fn create_request_parameter_bundle(
 
     Ok(RequestParameterBundle {
         provider_id: agent.provider_id,
+        session_id: agent.session_id,
         model_id: agent.model_id,
         format,
         preset,

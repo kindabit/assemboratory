@@ -4,7 +4,7 @@
 //! 响应则先在这里转换成标准 chunk，再交给不认识任何 tag 的标准解析器。
 //! 所有组合规则都集中在入口的 tuple match 中，避免把组合属性拆成彼此覆盖的独立字段。
 
-use reqwest::header::HeaderMap;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
 
 use crate::service::{
@@ -19,7 +19,8 @@ use crate::service::{
 pub(super) fn adapt_request(
     provider_tag: ProviderTag,
     model_tag: ModelTag,
-    _headers: &mut HeaderMap,
+    session_id: &str,
+    headers: &mut HeaderMap,
     _body: &mut Value,
 ) -> Result<(), CreateStreamRequestError> {
     match (provider_tag, model_tag) {
@@ -28,6 +29,11 @@ pub(super) fn adapt_request(
             ProviderTag::CommandCode,
             ModelTag::DeepseekFlash | ModelTag::GlmFlash | ModelTag::LingFlash,
         ) => {}
+        (ProviderTag::OpencodeGo, _) => {
+            let session_id = HeaderValue::from_str(session_id)
+                .map_err(|_| CreateStreamRequestError::InvalidSessionIdHeader)?;
+            headers.insert(HeaderName::from_static("x-opencode-session"), session_id);
+        }
     }
     Ok(())
 }
@@ -63,6 +69,8 @@ impl ResponseAdapter {
             (ProviderTag::CommandCode, ModelTag::LingFlash) => {
                 normalize_commandcode_ling_usage(&mut data)?;
             }
+            // OpenCode Go 返回标准 OpenAI Chat Completions 响应。
+            (ProviderTag::OpencodeGo, _) => {}
         }
         Ok(vec![data])
     }
@@ -154,6 +162,63 @@ fn insert_cached_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request_headers(
+        provider_tag: ProviderTag,
+        model_tag: ModelTag,
+        session_id: &str,
+    ) -> Result<HeaderMap, CreateStreamRequestError> {
+        let mut headers = HeaderMap::new();
+        let mut body = json!({});
+        adapt_request(provider_tag, model_tag, session_id, &mut headers, &mut body)?;
+        Ok(headers)
+    }
+
+    #[test]
+    fn opencode_go_session_header_is_stable_across_requests() {
+        let first = request_headers(
+            ProviderTag::OpencodeGo,
+            ModelTag::DeepseekFlash,
+            "agent-session",
+        )
+        .unwrap();
+        let second = request_headers(
+            ProviderTag::OpencodeGo,
+            ModelTag::DeepseekFlash,
+            "agent-session",
+        )
+        .unwrap();
+
+        for headers in [&first, &second] {
+            assert_eq!(
+                headers.get("x-opencode-session").unwrap().to_str().unwrap(),
+                "agent-session"
+            );
+        }
+    }
+
+    #[test]
+    fn commandcode_does_not_add_opencode_session_header() {
+        let headers = request_headers(
+            ProviderTag::CommandCode,
+            ModelTag::DeepseekFlash,
+            "agent-session",
+        )
+        .unwrap();
+        assert!(headers.get("x-opencode-session").is_none());
+    }
+
+    #[test]
+    fn opencode_go_rejects_invalid_session_header() {
+        assert!(matches!(
+            request_headers(
+                ProviderTag::OpencodeGo,
+                ModelTag::DeepseekFlash,
+                "bad\nsession",
+            ),
+            Err(CreateStreamRequestError::InvalidSessionIdHeader)
+        ));
+    }
 
     fn normalize(model_tag: ModelTag, usage: Value) -> Value {
         let mut adapter = ResponseAdapter::new(ProviderTag::CommandCode, model_tag);
