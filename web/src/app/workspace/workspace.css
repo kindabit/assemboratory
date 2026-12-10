@@ -204,6 +204,53 @@
   height: 1.5rem;
 }
 
+/* 品牌标与引导页图标：背后有一圈缓慢呼吸的光晕，变化很轻。 */
+.brand-mark,
+.welcome-icon {
+  position: relative;
+  isolation: isolate;
+}
+
+.brand-mark::before,
+.welcome-icon::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -0.5rem;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--star) 40%, transparent);
+  filter: blur(0.625rem);
+  pointer-events: none;
+  animation: workspace-glow-breathe 5s ease-in-out infinite;
+}
+
+.welcome-icon::before {
+  inset: -0.75rem;
+  filter: blur(1rem);
+  animation-duration: 6.5s;
+}
+
+@keyframes workspace-glow-breathe {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.90);
+  }
+
+  50% {
+    opacity: 0.35;
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark::before,
+  .welcome-icon::before {
+    animation: none;
+    opacity: 0.35;
+  }
+}
+
 .welcome-eyebrow {
   margin: 0 0 0.75rem;
   color: var(--star);

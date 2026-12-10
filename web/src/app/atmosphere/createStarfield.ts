@@ -1,9 +1,11 @@
 /**
  * 星光点阵的纯函数生成器。
  *
- * 用固定种子生成一张“虚拟画布”上的光点：位置互不扎堆，尺寸和亮度有层次，
+ * 给定种子时结果完全确定：在“虚拟画布”上生成的光点位置互不扎堆，尺寸和亮度有层次，
  * 最亮的几颗会被标记为缓慢呼吸的光点。组件只负责把结果画出来。
  */
+
+import { mulberry32, round } from './random'
 
 export interface Star {
   readonly x: number
@@ -28,22 +30,6 @@ export interface StarfieldOptions {
   seed: number
   /** 参与呼吸的光点数量，默认 6。 */
   twinkles?: number
-}
-
-/** 小而快的确定性伪随机数发生器。 */
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let value = state
-    value = Math.imul(value ^ (value >>> 15), value | 1)
-    value ^= value + Math.imul(value ^ (value >>> 7), value | 61)
-    return ((value ^ (value >>> 14)) >>> 0) / 4294967296
-  }
-}
-
-function round(value: number): number {
-  return Math.round(value * 10) / 10
 }
 
 export function createStarfield({ width, height, count, seed, twinkles = 6 }: StarfieldOptions): Star[] {

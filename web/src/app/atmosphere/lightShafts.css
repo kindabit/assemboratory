@@ -1,0 +1,103 @@
+/*
+ * 欢迎页顶部的动态光柱：像阳光射入水中，在两侧之间缓慢地流动。
+ *
+ * 每根光柱由两层组成：外层是一个和容器等宽的透明盒子，负责沿分布移动，以及“出现—消失”；
+ * 内层是光柱本身，负责明暗和长短的起伏。两层各自动画 `opacity`，相乘之后才是最终亮度。
+ * 光柱的顶端在容器上方之外，从顶部边缘射入；两侧由遮罩收软，下端由渐变淡出。
+ * 位置和节奏由内联的自定义属性决定，漂移轨迹的关键帧由组件注入，这里只描述形状。
+ */
+
+.light-shafts {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  /* 光叠加在星光之上，重叠处更亮而不会把下面的光点压暗。 */
+  mix-blend-mode: screen;
+}
+
+/* 外层：沿分布移动并“出现—消失”；动画没有运行时（“减少动态效果”）停在起点。 */
+.light-shaft {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc(var(--shaft-center) + var(--shaft-spread) * var(--shaft-z)));
+  animation:
+    light-shaft-flow var(--shaft-duration) linear var(--shaft-delay) infinite,
+    light-shaft-life var(--shaft-duration) ease-in-out var(--shaft-delay) infinite;
+}
+
+/* 从右向左的一组沿同一条轨迹反向播放。 */
+.light-shaft--leftward {
+  animation-direction: reverse;
+}
+
+/* 内层：光柱的样子，以及明暗和长短的起伏；动画没有运行时停在中途。 */
+.light-shaft__beam {
+  position: absolute;
+  top: -18%;
+  left: calc(var(--shaft-width) / -2);
+  width: var(--shaft-width);
+  height: 105%;
+  opacity: 0.65;
+  transform: rotate(var(--shaft-angle)) scaleY(0.7);
+  transform-origin: 50% 0;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--star) 20%, transparent) 0%,
+    color-mix(in srgb, var(--star) 6%, transparent) 55%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(90deg, transparent, #000 50%, transparent);
+  animation: light-shaft-wave var(--shaft-wave-duration) ease-in-out var(--shaft-wave-delay) infinite;
+}
+
+/*
+ * 噪点：很淡的渐变在 8 位色深下会出现色带（色阶断层），在光柱自身上叠一层细噪点就能把它打散。
+ * 噪点是光柱的一部分，跟着光柱的遮罩、明暗和移动走，不会落到背景上。
+ * 强度由 --shaft-grain 调整，设为 0 即可关闭。
+ */
+.light-shaft__beam::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  opacity: var(--shaft-grain, 0.25);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0.2 0 0 0 0'/%3E%3C/filter%3E%3Crect width='100%' height='100%' filter='url(%23grain)'/%3E%3C/svg%3E");
+  /* 沿着光柱向下渐隐，和光柱自己的渐变保持一致。 */
+  mask-image: linear-gradient(180deg, #000 0%, rgb(0 0 0 / 0.3) 55%, transparent 100%);
+}
+
+/* 一次旅程里：前 10% 逐渐出现，中间保持，后 10% 逐渐消失；回到起点时不可见。 */
+@keyframes light-shaft-life {
+  0%,
+  100% {
+    opacity: 0;
+  }
+
+  10%,
+  90% {
+    opacity: 1;
+  }
+}
+
+/* 明暗和长短同步起伏：波峰时最亮、最长，波谷时最暗、最短，但不会完全消失。 */
+@keyframes light-shaft-wave {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: rotate(calc(var(--shaft-angle) + 1deg)) scaleY(0.4);
+  }
+
+  50% {
+    opacity: var(--shaft-peak);
+    transform: rotate(calc(var(--shaft-angle) - 1deg)) scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .light-shaft,
+  .light-shaft__beam {
+    animation: none;
+  }
+}

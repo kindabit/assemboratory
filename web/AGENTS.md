@@ -35,7 +35,7 @@ src/
     app/                 # 应用外壳
         App.tsx          # Provider 组合
         AppErrorBoundary.tsx
-        atmosphere/      # 星光点阵：纯函数生成、组件与样式
+        atmosphere/      # 氛围背景：星光点阵与引导页光柱（纯函数生成、组件与样式）
         store/           # WorkspaceStore、默认依赖装配、生命周期 hook
         toast/           # 通知 Provider、Context 与展示
         workspace/       # 工作台布局：侧栏、引导页、对话框宿主、WorkspaceProvider

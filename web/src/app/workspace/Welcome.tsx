@@ -1,5 +1,6 @@
 import { Plus, Sparkles } from 'lucide-react'
 
+import { LightShafts } from '@/app/atmosphere/LightShafts'
 import { Starfield } from '@/app/atmosphere/Starfield'
 import { Button } from '@/components/ui'
 
@@ -12,7 +13,8 @@ interface WelcomeProps {
 export function Welcome({ onCreate, onPresets }: WelcomeProps) {
   return (
     <div className="workspace-welcome">
-      <Starfield width={2400} height={1400} count={120} seed={5} />
+      <Starfield width={2400} height={1400} count={120} />
+      <LightShafts count={40} center={33} spread={24} />
       <div className="welcome-icon">
         <Sparkles aria-hidden="true" />
       </div>

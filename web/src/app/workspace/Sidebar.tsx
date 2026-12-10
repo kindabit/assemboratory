@@ -16,7 +16,7 @@ export function Sidebar({ dialogs }: { dialogs: WorkspaceDialogActions }) {
 
   return (
     <aside className="workspace-sidebar">
-      <Starfield width={320} height={2000} count={38} seed={11} />
+      <Starfield width={320} height={2000} count={38} />
 
       <div className="workspace-brand">
         <span className="brand-mark">
