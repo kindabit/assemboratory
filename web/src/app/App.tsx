@@ -40,7 +40,7 @@ function WorkspaceApp() {
     setAgentModal({ type, agentId: agent.id })
   }
 
-  return <TooltipProvider delayDuration={350}>
+  return <TooltipProvider delay={350}>
     <div className="workspace-app">
       <aside className={`workspace-sidebar ${sidebarOpen ? 'is-open' : ''}`}>
         <div className="workspace-brand"><div className="brand-symbol"><Bot /></div><div><strong>ASSEMBORATORY</strong><small>REACT WORKSPACE</small></div></div>

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
-import { Slot } from 'radix-ui'
+import { Button as ButtonPrimitive } from '@base-ui/react/button'
 import { cn } from '@/lib/utils'
 
 export const buttonVariants = cva(
@@ -27,11 +27,17 @@ export const buttonVariants = cva(
   },
 )
 
-export interface ButtonProps extends React.ComponentProps<'button'>, VariantProps<typeof buttonVariants> {
-  asChild?: boolean
-}
+export interface ButtonProps extends React.ComponentProps<typeof ButtonPrimitive>, VariantProps<typeof buttonVariants> {}
 
-export function Button({ className, variant, size, asChild = false, type = 'button', ...props }: ButtonProps) {
-  const Comp = asChild ? Slot.Root : 'button'
-  return <Comp type={asChild ? undefined : type} className={cn(buttonVariants({ variant, size }), className)} {...props} />
+export function Button({ className, variant, size, type, render, nativeButton, ...props }: ButtonProps) {
+  const isNativeButton = nativeButton ?? true
+  return (
+    <ButtonPrimitive
+      type={isNativeButton ? (type ?? 'button') : type}
+      render={render}
+      nativeButton={nativeButton}
+      className={cn(buttonVariants({ variant, size }), className)}
+      {...props}
+    />
+  )
 }

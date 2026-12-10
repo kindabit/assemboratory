@@ -357,21 +357,23 @@ export function Composer({
         />
 
         <div className="composer-actions">
-          <TooltipProvider delayDuration={200}>
+          <TooltipProvider delay={200}>
             <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="composer-action"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={!canAttach}
-                  aria-label="添加附件"
-                  data-testid="composer-attach"
-                >
-                  <Paperclip aria-hidden="true" />
-                </Button>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="composer-action"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={!canAttach}
+                    aria-label="添加附件"
+                    data-testid="composer-attach"
+                  />
+                }
+              >
+                <Paperclip aria-hidden="true" />
               </TooltipTrigger>
               <TooltipContent side="top">{capability}</TooltipContent>
             </Tooltip>

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { ScrollArea as Primitive } from 'radix-ui'
+import { ScrollArea as Primitive } from '@base-ui/react/scroll-area'
 import { cn } from '@/lib/utils'
 
 export function ScrollArea({ className, children, ...props }: React.ComponentProps<typeof Primitive.Root>) {

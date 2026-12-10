@@ -15,7 +15,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { formatBytes } from './modality'
 import { revokeBlobUrl } from './objectUrl'
 import { previewKind } from './previewKind'
@@ -90,21 +90,15 @@ export function MediaPreviewDialog({ preview, onClose }: MediaPreviewDialogProps
             )}
           </DialogBody>
           <DialogFooter>
-            <Button asChild variant="ghost">
-              <a href={preview.url} target="_blank" rel="noreferrer">
-                <ExternalLink aria-hidden="true" />
-                新窗口打开
-              </a>
-            </Button>
-            <Button asChild variant="ghost">
-              <a href={preview.url} download={preview.name}>
-                <Download aria-hidden="true" />
-                下载
-              </a>
-            </Button>
-            <DialogClose asChild>
-              <Button>关闭</Button>
-            </DialogClose>
+            <a className={buttonVariants({ variant: 'ghost' })} href={preview.url} target="_blank" rel="noreferrer">
+              <ExternalLink aria-hidden="true" />
+              新窗口打开
+            </a>
+            <a className={buttonVariants({ variant: 'ghost' })} href={preview.url} download={preview.name}>
+              <Download aria-hidden="true" />
+              下载
+            </a>
+            <DialogClose render={<Button />}>关闭</DialogClose>
           </DialogFooter>
         </DialogContent>
       )}

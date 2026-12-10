@@ -32,7 +32,7 @@ cargo run
 ```text
 src/
     app/                 # 根组件、Provider、工作台布局和 WorkspaceStore 组合
-    components/ui/       # 本地维护的 shadcn 风格组件，交互基于 Radix
+    components/ui/       # 本地维护的 shadcn 风格组件，交互基于 Base UI
     features/
         agents/          # Agent 树、创建、配置和生命周期
         conversation/    # 对话 external store、流式合流、消息、输入和工具交互
@@ -53,7 +53,7 @@ src/
 ## 主要依赖
 
 - React 19、Vite、TypeScript
-- shadcn/ui 本地组件 + Radix primitives + Tailwind CSS
+- shadcn/ui 本地组件 + Base UI primitives + Tailwind CSS
 - Streamdown + remend，以及 code/math/mermaid/cjk 插件（当前使用默认行为）
 - Monaco Editor ESM，Worker 由 Vite 打包
 - Vitest + Testing Library

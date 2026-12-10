@@ -38,13 +38,13 @@ export function AgentActions({ agent, hasChildren, hasPendingTools, onUpdated, o
   }
 
   return <DropdownMenu>
-    <DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" aria-label="Agent 操作" disabled={busy}><MoreHorizontal /></Button></DropdownMenuTrigger>
+    <DropdownMenuTrigger disabled={busy} render={<Button variant="ghost" size="icon-sm" aria-label="Agent 操作" disabled={busy} />}><MoreHorizontal /></DropdownMenuTrigger>
     <DropdownMenuContent align="end">
-      <DropdownMenuItem disabled={agent.actorRunning || agent.archived || busy} onSelect={() => onConfigure(agent)}><Settings2 />配置模型与网络</DropdownMenuItem>
-      <DropdownMenuItem disabled={busy || (!agent.archived && (agent.actorRunning || hasPendingTools))} onSelect={() => void toggleArchive()}>
+      <DropdownMenuItem disabled={agent.actorRunning || agent.archived || busy} onClick={() => onConfigure(agent)}><Settings2 />配置模型与网络</DropdownMenuItem>
+      <DropdownMenuItem disabled={busy || (!agent.archived && (agent.actorRunning || hasPendingTools))} onClick={() => void toggleArchive()}>
         {agent.archived ? <ArchiveRestore /> : <Archive />}{agent.archived ? '解除归档' : '归档 Agent'}
       </DropdownMenuItem>
-      <DropdownMenuItem className="text-destructive" disabled={busy || !agent.archived || hasChildren} onSelect={() => void remove()}><Trash2 />永久删除</DropdownMenuItem>
+      <DropdownMenuItem className="text-destructive" disabled={busy || !agent.archived || hasChildren} onClick={() => void remove()}><Trash2 />永久删除</DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
 }

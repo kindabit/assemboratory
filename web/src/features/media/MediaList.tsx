@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Download, Eye, File, Image as ImageIcon, Music } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { formatBytes, mediaKind } from './modality'
 import { MediaPreviewDialog } from './MediaPreviewDialog'
@@ -93,12 +93,10 @@ function MediaItem({
           <Eye aria-hidden="true" />
           预览
         </Button>
-        <Button asChild variant="ghost" size="sm">
-          <a href={original} download={media.id} title="直接下载原始媒体">
-            <Download aria-hidden="true" />
-            下载
-          </a>
-        </Button>
+        <a className={buttonVariants({ variant: 'ghost', size: 'sm' })} href={original} download={media.id} title="直接下载原始媒体">
+          <Download aria-hidden="true" />
+          下载
+        </a>
       </div>
     </article>
   )
