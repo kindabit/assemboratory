@@ -1,0 +1,27 @@
+{
+    "id": "minimax_token_plan_cn",
+    "name": "MiniMax Token Plan CN",
+    "models": [
+        {
+            "id": "MiniMax-M4",
+            "name": "MiniMax M4",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Low",
+                "Medium",
+                "High",
+                "Max"
+            ],
+            "input_modalities": ["Text", "Image", "Video"],
+            "output_modalities": ["Text"],
+            "context_limit": 1000000,
+            "model_tag": "MiniMaxM4"
+        }
+    ],
+    "endpoints": {
+        "OpenAIChatCompletions": "https://api.minimax.cn/v1/chat/completions"
+    },
+    "provider_tag": "MiniMaxTokenPlanCN"
+}

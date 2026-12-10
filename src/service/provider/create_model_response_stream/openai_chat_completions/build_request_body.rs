@@ -166,16 +166,10 @@ fn build_content(
     }
 
     let mut parts = Vec::with_capacity(media_list.len() + 1);
-    if !text.is_empty() {
-        parts.push(json!({
-            "type": "text",
-            "text": text,
-        }));
-    }
-
     for media in media_list {
-        let supported = Modality::from_media_mime(&media.mime)
-            .is_some_and(|modality| model.input_modalities().contains(&modality));
+        let modality = Modality::from_media_mime(&media.mime);
+        let supported =
+            modality.is_some_and(|modality| model.input_modalities().contains(&modality));
         if !supported {
             return Err(CreateStreamRequestError::UnsupportedMedia {
                 model: model.id().to_string(),
@@ -183,15 +177,35 @@ fn build_content(
             });
         }
 
+        let url = format!(
+            "data:{};base64,{}",
+            media.mime,
+            BASE64_STANDARD.encode(media.blob),
+        );
+        let part = match modality {
+            Some(Modality::Image) => json!({
+                "type": "image_url",
+                "image_url": { "url": url },
+            }),
+            Some(Modality::Video) => json!({
+                "type": "video_url",
+                "video_url": { "url": url },
+            }),
+            _ => {
+                return Err(CreateStreamRequestError::UnsupportedMedia {
+                    model: model.id().to_string(),
+                    mime: media.mime,
+                });
+            }
+        };
+        parts.push(part);
+    }
+
+    // 与 Kimi 官方多模态示例一致，先提供媒体，再提供针对媒体的文本指令。
+    if !text.is_empty() {
         parts.push(json!({
-            "type": "image_url",
-            "image_url": {
-                "url": format!(
-                    "data:{};base64,{}",
-                    media.mime,
-                    BASE64_STANDARD.encode(media.blob),
-                ),
-            },
+            "type": "text",
+            "text": text,
         }));
     }
 
@@ -224,7 +238,7 @@ fn apply_preset(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::AbstractUserMessage;
+    use crate::types::{AbstractMedia, AbstractUserMessage};
 
     #[test]
     fn request_body_uses_only_the_supplied_tool_specs() {
@@ -249,6 +263,46 @@ mod tests {
         .unwrap();
         assert_eq!(body["tools"].as_array().unwrap().len(), 1);
         assert_eq!(body["tools"][0]["function"]["name"], "mcp__demo__echo");
+    }
+
+    #[test]
+    fn image_and_video_media_use_distinct_content_parts() {
+        let providers = crate::service::provider_store::create_provider_store();
+        let model = providers
+            .providers()
+            .iter()
+            .find(|provider| provider.id() == "kimi_for_coding_cn")
+            .and_then(|provider| provider.get_model_by_id("k3.1-pro"))
+            .unwrap();
+        let body = build_request_body(
+            model,
+            &[],
+            vec![AbstractMessage::User(AbstractUserMessage {
+                text: "describe both".to_owned(),
+                media_list: vec![
+                    AbstractMedia {
+                        mime: "image/png".to_owned(),
+                        blob: vec![0, 1],
+                    },
+                    AbstractMedia {
+                        mime: "video/mp4".to_owned(),
+                        blob: vec![2, 3],
+                    },
+                ],
+            })],
+            true,
+            Preset::High,
+            None,
+        )
+        .unwrap();
+
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "image_url");
+        assert_eq!(content[0]["image_url"]["url"], "data:image/png;base64,AAE=");
+        assert_eq!(content[1]["type"], "video_url");
+        assert_eq!(content[1]["video_url"]["url"], "data:video/mp4;base64,AgM=");
+        assert!(content[1].get("image_url").is_none());
+        assert_eq!(content[2]["type"], "text");
     }
 
     #[test]

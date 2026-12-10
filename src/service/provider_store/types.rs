@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 pub enum ProviderTag {
     CommandCode,
     OpencodeGo,
+    DeepSeek,
+    KimiForCodingCN,
+    MiniMaxTokenPlanCN,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -13,6 +16,8 @@ pub enum ModelTag {
     DeepseekFlash,
     GlmFlash,
     LingFlash,
+    KimiK31Pro,
+    MiniMaxM4,
 }
 
 /// 推理请求的整体格式，如 OpenAI Chat Completions 、 OpenAI Responses 和 Anthropic Messages

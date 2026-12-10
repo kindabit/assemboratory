@@ -99,6 +99,13 @@ pub fn create_provider_store() -> ProviderStore {
     ProviderStore::new(vec![
         Provider::new(include_str!("./provider_store/data/commandcode.json")),
         Provider::new(include_str!("./provider_store/data/opencode_go.json")),
+        Provider::new(include_str!("./provider_store/data/deepseek.json")),
+        Provider::new(include_str!(
+            "./provider_store/data/kimi_for_coding_cn.json"
+        )),
+        Provider::new(include_str!(
+            "./provider_store/data/minimax_token_plan_cn.json"
+        )),
     ])
 }
 
@@ -172,5 +179,38 @@ mod tests {
             ),
             Err(ValidateQuadError::UnsupportedPreset { .. })
         ));
+    }
+
+    #[test]
+    fn direct_provider_metadata_is_registered() {
+        let store = create_provider_store();
+        for (provider_id, model_id, preset, endpoint) in [
+            (
+                "deepseek",
+                "deepseek-flash",
+                Preset::Off,
+                "https://api.deepseek.com/chat/completions",
+            ),
+            (
+                "kimi_for_coding_cn",
+                "k3.1-pro",
+                Preset::High,
+                "https://api.kimi.com/coding/v1/chat/completions",
+            ),
+            (
+                "minimax_token_plan_cn",
+                "MiniMax-M4",
+                Preset::Medium,
+                "https://api.minimax.cn/v1/chat/completions",
+            ),
+        ] {
+            let (provider, _) = store
+                .validate_quad(provider_id, model_id, Format::OpenAIChatCompletions, preset)
+                .unwrap();
+            assert_eq!(
+                provider.get_endpoint(Format::OpenAIChatCompletions),
+                Some(endpoint)
+            );
+        }
     }
 }

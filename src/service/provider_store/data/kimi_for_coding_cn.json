@@ -1,0 +1,26 @@
+{
+    "id": "kimi_for_coding_cn",
+    "name": "Kimi for Coding CN",
+    "models": [
+        {
+            "id": "k3.1-pro",
+            "name": "K3.1 Pro",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Low",
+                "High",
+                "Max"
+            ],
+            "input_modalities": ["Text", "Image", "Video"],
+            "output_modalities": ["Text"],
+            "context_limit": 1048576,
+            "model_tag": "KimiK31Pro"
+        }
+    ],
+    "endpoints": {
+        "OpenAIChatCompletions": "https://api.kimi.com/coding/v1/chat/completions"
+    },
+    "provider_tag": "KimiForCodingCN"
+}

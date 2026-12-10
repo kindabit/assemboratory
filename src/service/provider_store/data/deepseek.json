@@ -1,0 +1,27 @@
+{
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "models": [
+        {
+            "id": "deepseek-flash",
+            "name": "DeepSeek Flash",
+            "formats": [
+                "OpenAIChatCompletions"
+            ],
+            "presets": [
+                "Off",
+                "Low",
+                "High",
+                "Max"
+            ],
+            "input_modalities": ["Text", "Image"],
+            "output_modalities": ["Text"],
+            "context_limit": 1000000,
+            "model_tag": "DeepseekFlash"
+        }
+    ],
+    "endpoints": {
+        "OpenAIChatCompletions": "https://api.deepseek.com/chat/completions"
+    },
+    "provider_tag": "DeepSeek"
+}
