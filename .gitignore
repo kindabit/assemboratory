@@ -3,7 +3,6 @@
 /target
 /test_keys
 /assemboratory.sqlite*
-/web/target
 /web/dist
 /web/node_modules
 /web/test-results

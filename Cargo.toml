@@ -1,6 +1,4 @@
 [workspace]
-members = ["web"]
-default-members = ["."]
 
 [package]
 name = "assemboratory"

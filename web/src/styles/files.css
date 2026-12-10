@@ -1,0 +1,545 @@
+/*
+ * 服务器文件浏览器。
+ *
+ * 颜色全部来自 src/index.css 的 shadcn 变量，因此亮色/暗色主题会一起切换。
+ * 对话框在桌面端左右分栏，窄屏时改为上下布局。
+ */
+
+.files-dialog {
+  width: min(1500px, calc(100vw - 2rem));
+  height: min(920px, calc(100dvh - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  gap: 0;
+}
+
+.files-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.95rem 3rem 0.85rem 1.15rem;
+}
+
+.files-heading {
+  min-width: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+
+.files-heading h2 {
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.files-heading p {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.files-cwd-badge {
+  flex: 0 1 auto;
+  max-width: 42%;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 400;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+}
+
+.files-tree-panel {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 55%, var(--card));
+}
+
+.files-tree-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.55rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.files-root-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  direction: rtl;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-up-button {
+  flex: 0 0 auto;
+  height: 1.75rem;
+  padding: 0 0.45rem;
+  font-size: 0.6875rem;
+}
+
+.files-tree-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.files-tree-content {
+  padding: 0.35rem;
+}
+
+.files-tree {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.files-tree-directory,
+.files-tree-group {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.files-tree-row {
+  width: 100%;
+  min-width: 0;
+  min-height: 1.85rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.5rem 0.2rem calc(0.5rem + var(--files-depth, 0) * 0.85rem);
+  border: 0;
+  border-radius: calc(var(--radius) - 4px);
+  background: transparent;
+  color: var(--foreground);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.files-tree-row:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+
+.files-tree-row:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.files-tree-row:disabled {
+  opacity: 0.5;
+}
+
+.files-tree-file.is-selected {
+  background: color-mix(in oklab, var(--primary) 13%, transparent);
+  box-shadow: inset 2px 0 0 var(--primary);
+  font-weight: 500;
+}
+
+.files-tree-file.is-selected:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--primary) 18%, transparent);
+}
+
+.files-tree-chevron,
+.files-tree-chevron-placeholder {
+  flex: 0 0 auto;
+  width: 0.7rem;
+  height: 0.7rem;
+  color: var(--muted-foreground);
+}
+
+.files-tree-chevron {
+  transition: transform 0.14s ease;
+}
+
+.files-tree-chevron-open {
+  transform: rotate(90deg);
+}
+
+.files-tree-icon {
+  flex: 0 0 auto;
+  width: 0.95rem;
+  height: 0.95rem;
+  color: var(--muted-foreground);
+  stroke-width: 1.7;
+}
+
+.files-tree-icon-folder {
+  color: color-mix(in oklab, var(--primary) 70%, var(--muted-foreground));
+}
+
+.files-tree-file.is-selected .files-tree-icon {
+  color: var(--primary);
+}
+
+.files-tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-tree-spinner {
+  flex: 0 0 auto;
+  width: 0.8rem;
+  height: 0.8rem;
+  color: var(--muted-foreground);
+  animation: files-spin 0.9s linear infinite;
+}
+
+.files-tree-message {
+  margin: 0.55rem 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.files-tree-message-nested {
+  margin-left: calc(1.65rem + var(--files-depth, 0) * 0.85rem);
+}
+
+.files-tree-error {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.3rem 0.4rem;
+  margin: 0.5rem;
+  padding: 0.55rem 0.6rem;
+  border: 1px solid color-mix(in oklab, var(--destructive) 32%, var(--border));
+  border-radius: calc(var(--radius) - 3px);
+  background: color-mix(in oklab, var(--destructive) 7%, var(--card));
+  color: var(--destructive);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.files-tree-error > svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  margin-top: 0.1rem;
+}
+
+.files-tree-error-root {
+  flex: 0 0 auto;
+}
+
+.files-tree-error-nested {
+  margin-left: calc(1.4rem + var(--files-depth, 0) * 0.85rem);
+}
+
+.files-tree-error button {
+  grid-column: 2;
+  justify-self: start;
+  height: 1.65rem;
+  padding: 0 0.5rem;
+  font-size: 0.6875rem;
+}
+
+.files-editor-panel {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+}
+
+.files-editor-toolbar {
+  flex: 0 0 auto;
+  min-height: 3.6rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem 0.55rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.files-editor-identity {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.files-editor-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.files-editor-title-row strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-editor-identity > code {
+  display: block;
+  margin-top: 0.22rem;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-dirty-badge {
+  flex: 0 0 auto;
+  padding: 0.05rem 0.35rem;
+  font-size: 0.625rem;
+  line-height: 1.4;
+}
+
+.files-save-button {
+  flex: 0 0 auto;
+}
+
+.files-editor-error {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.5rem 0.85rem;
+  border-bottom: 1px solid color-mix(in oklab, var(--destructive) 30%, var(--border));
+  background: color-mix(in oklab, var(--destructive) 7%, var(--card));
+  color: var(--destructive);
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.files-editor-error > svg {
+  flex: 0 0 auto;
+  width: 0.95rem;
+  height: 0.95rem;
+  margin-top: 0.12rem;
+}
+
+.files-editor-error > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.files-editor-error button {
+  flex: 0 0 auto;
+  height: 1.7rem;
+  padding: 0 0.55rem;
+  font-size: 0.6875rem;
+}
+
+.files-editor-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--card);
+}
+
+.files-monaco-shell {
+  position: absolute;
+  inset: 0;
+}
+
+.files-monaco-host {
+  position: absolute;
+  inset: 0;
+}
+
+.files-editor-overlay {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  background: color-mix(in oklab, var(--card) 93%, transparent);
+  color: var(--muted-foreground);
+  font-size: 0.78rem;
+  line-height: 1.55;
+  text-align: center;
+  backdrop-filter: blur(2px);
+}
+
+.files-editor-overlay > svg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+
+.files-monaco-shell .files-editor-overlay-error {
+  z-index: 4;
+}
+
+.files-editor-overlay-error {
+  color: var(--muted-foreground);
+}
+
+.files-editor-overlay-error > svg,
+.files-editor-overlay-error strong {
+  color: var(--destructive);
+}
+
+.files-editor-overlay-error strong {
+  font-size: 0.9rem;
+}
+
+.files-editor-overlay-error > span {
+  max-width: 34rem;
+  overflow-wrap: anywhere;
+}
+
+.files-spinner {
+  width: 1.1rem;
+  height: 1.1rem;
+  color: var(--primary);
+  animation: files-spin 0.9s linear infinite;
+}
+
+.files-spin {
+  animation: files-spin 0.9s linear infinite;
+}
+
+.files-editor-status {
+  flex: 0 0 1.8rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0 0.8rem;
+  border-top: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 45%, var(--card));
+  color: var(--muted-foreground);
+  font-size: 0.65rem;
+  line-height: 1.4;
+}
+
+.files-editor-status > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-editor-status > span:last-child {
+  flex: 0 0 auto;
+}
+
+.files-confirm-dialog {
+  max-width: min(30rem, calc(100vw - 2rem));
+}
+
+@keyframes files-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 1000px) {
+  .files-body {
+    grid-template-columns: 250px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .files-dialog {
+    width: calc(100vw - 0.75rem);
+    height: calc(100dvh - 0.75rem);
+    max-width: calc(100vw - 0.75rem);
+    max-height: calc(100dvh - 0.75rem);
+  }
+
+  .files-header {
+    padding: 0.8rem 2.8rem 0.7rem 0.9rem;
+  }
+
+  .files-cwd-badge {
+    display: none;
+  }
+
+  .files-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(9rem, 38%) minmax(0, 1fr);
+  }
+
+  .files-tree-panel {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .files-editor-toolbar {
+    padding-left: 0.75rem;
+  }
+
+  .files-editor-status > span:last-child {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .files-heading p {
+    font-size: 0.7rem;
+  }
+
+  .files-tree-toolbar {
+    padding: 0.4rem;
+  }
+
+  .files-root-path {
+    font-size: 0.62rem;
+  }
+
+  .files-tree-row {
+    font-size: 0.75rem;
+  }
+
+  .files-editor-identity > code {
+    display: none;
+  }
+
+  .files-editor-error {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .files-tree-chevron,
+  .files-spinner,
+  .files-spin,
+  .files-tree-spinner {
+    animation: none;
+    transition: none;
+  }
+}

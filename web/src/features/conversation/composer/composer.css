@@ -1,0 +1,265 @@
+.composer-root {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5625rem 0.6875rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) + 2px);
+  background: var(--card);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.composer-root:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 18%, transparent);
+}
+
+.composer-attachments {
+  display: flex;
+  max-height: 190px;
+  flex-wrap: wrap;
+  gap: 0.4375rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 0 0.125rem;
+  list-style: none;
+}
+
+.composer-attachment {
+  display: flex;
+  min-width: 0;
+  max-width: 250px;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) - 2px);
+  background: color-mix(in srgb, var(--muted) 58%, var(--card));
+}
+
+.composer-attachment.is-preparing {
+  border-color: color-mix(in srgb, var(--ring) 46%, var(--border));
+}
+
+.composer-attachment-preview {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3125rem;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.composer-attachment-preview:hover {
+  background: var(--accent);
+}
+
+.composer-attachment-thumb {
+  display: grid;
+  width: 2.375rem;
+  height: 2.375rem;
+  flex: 0 0 auto;
+  place-items: center;
+  overflow: hidden;
+  border-radius: calc(var(--radius) - 6px);
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted) 82%, var(--background));
+}
+
+.composer-attachment-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.composer-attachment-thumb svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.composer-attachment-copy {
+  min-width: 0;
+  display: block;
+}
+
+.composer-attachment-copy > span {
+  display: block;
+  max-width: 150px;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-attachment-copy small {
+  display: block;
+  margin-top: 0.125rem;
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+}
+
+.composer-attachment-warning {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 0 0.25rem;
+  color: var(--destructive);
+}
+
+.composer-attachment-warning svg,
+.composer-spinner {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.composer-attachment-remove {
+  width: 1.75rem;
+  height: 2.875rem;
+  flex: 0 0 auto;
+  border-radius: 0;
+  border-left: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.composer-attachment-remove:hover {
+  color: var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent);
+}
+
+.composer-input-row {
+  display: flex;
+  min-width: 0;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.composer-textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 80px;
+  max-height: 200px;
+  flex: 1;
+  padding: 0.1875rem 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  color: var(--foreground);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  tab-size: 4;
+  scrollbar-width: thin;
+}
+
+.composer-textarea::placeholder {
+  color: var(--muted-foreground);
+  font-family: inherit;
+}
+
+.composer-textarea:disabled {
+  color: var(--muted-foreground);
+  cursor: not-allowed;
+}
+
+.composer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.composer-action {
+  color: var(--muted-foreground);
+}
+
+.composer-send {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
+
+.composer-send:hover {
+  background: color-mix(in srgb, var(--primary) 86%, black);
+}
+
+.composer-file-input {
+  display: none;
+}
+
+.composer-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.625rem;
+}
+
+.composer-status,
+.composer-warning,
+.composer-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.composer-status {
+  color: color-mix(in srgb, var(--ring) 78%, var(--foreground));
+}
+
+.composer-warning {
+  color: color-mix(in srgb, var(--destructive) 70%, var(--foreground));
+}
+
+.composer-error {
+  color: var(--destructive);
+}
+
+.composer-status svg,
+.composer-warning svg,
+.composer-error svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: 0 0 auto;
+  margin-top: 0.125rem;
+}
+
+.composer-spinner {
+  animation: composer-spin 0.9s linear infinite;
+}
+
+@keyframes composer-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .composer-root {
+    padding: 0.5rem;
+  }
+
+  .composer-attachment {
+    max-width: 100%;
+  }
+
+  .composer-attachment-copy > span {
+    max-width: min(42vw, 150px);
+  }
+
+  .composer-meta {
+    flex-wrap: wrap;
+  }
+
+  .composer-meta > span:last-child {
+    margin-left: auto;
+  }
+}

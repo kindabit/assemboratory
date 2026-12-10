@@ -977,3 +977,82 @@ async fn resolve_tool_interaction_settles_a_question_over_http() {
     ));
     assert!(system.list_tool_interactions(agent_id).await.is_empty());
 }
+
+#[tokio::test]
+async fn reads_and_writes_text_files_over_http() {
+    let system = System::new("sqlite::memory:").await.unwrap();
+    let app = router(system, CancellationToken::new());
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("note.txt");
+    tokio::fs::write(&file, "original").await.unwrap();
+    let path = file.to_str().unwrap();
+
+    let listing = successful_json(
+        &app,
+        "/server/list-directory",
+        Some(json!({ "path": directory.path().to_str().unwrap() })),
+    )
+    .await;
+    assert!(
+        listing["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "note.txt" && entry["path"] == path)
+    );
+
+    let read = successful_json(&app, "/server/read-file", Some(json!({ "path": path }))).await;
+    assert_eq!(read["path"], path);
+    assert_eq!(read["content"], "original");
+    let hash = read["hash"].as_str().unwrap().to_owned();
+    assert_eq!(hash.len(), 64);
+
+    let written = successful_json(
+        &app,
+        "/server/write-file",
+        Some(json!({
+            "path": path,
+            "content": "one\r\ntwo\rthree",
+            "expected_hash": hash,
+        })),
+    )
+    .await;
+    let expected = if cfg!(windows) {
+        "one\r\ntwo\r\nthree"
+    } else {
+        "one\ntwo\nthree"
+    };
+    assert_eq!(written["content"], expected);
+    assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), expected);
+
+    let (status, body) = json_body(
+        post(
+            &app,
+            "/server/write-file",
+            Some(json!({
+                "path": path,
+                "content": "must not be written",
+                "expected_hash": "stale-hash",
+            })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unexpected response: {body}"
+    );
+    assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), expected);
+
+    let (status, _) = json_body(
+        post(
+            &app,
+            "/server/read-file",
+            Some(json!({ "path": "relative.txt" })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

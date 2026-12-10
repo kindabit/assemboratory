@@ -139,6 +139,14 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
             post(server_directory::list_server_directory),
         )
         .route(
+            "/server/read-file",
+            post(server_directory::read_server_file),
+        )
+        .route(
+            "/server/write-file",
+            post(server_directory::write_server_file),
+        )
+        .route(
             "/usage-statistics/query-usage-statistics",
             post(usage_statistics::query_usage_statistics),
         )
@@ -150,7 +158,7 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
             "/blob/get-preview/{media_id}",
             get(blob::get_preview::get_preview),
         )
-        // `trunk build` 后由同一入口托管前端；未构建时只影响静态文件，不影响 API。
+        // `npm run build` 后由同一入口托管 React 前端；未构建时只影响静态文件，不影响 API。
         .fallback_service(
             ServeDir::new("web/dist").not_found_service(ServeFile::new("web/dist/index.html")),
         )

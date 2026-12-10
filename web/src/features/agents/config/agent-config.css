@@ -1,0 +1,9 @@
+.agent-config-form { display: flex; min-height: 0; flex: 1; flex-direction: column; }
+.agent-config-body { display: grid; gap: 18px; }
+.agent-config-cwd { display: grid; gap: 5px; padding: 10px 12px; border-radius: var(--radius); background: var(--muted); color: var(--muted-foreground); font-size: 12px; }
+.agent-config-cwd code { overflow-wrap: anywhere; color: var(--foreground); font-family: var(--font-mono); }
+.agent-config-note { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.6; }
+.agent-config-auto { display: flex; align-items: flex-start; gap: 9px; padding: 11px; border: 1px solid var(--border); border-radius: var(--radius); }
+.agent-config-auto span { display: grid; gap: 4px; font-size: 13px; }
+.agent-config-auto small { color: var(--muted-foreground); font-size: 11px; }
+.agent-config-error { margin: 0; color: var(--destructive); font-size: 12px; overflow-wrap: anywhere; }
