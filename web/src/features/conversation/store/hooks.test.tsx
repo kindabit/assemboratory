@@ -15,7 +15,7 @@ import {
   FakeTimer,
   ManualFrameDriver,
   snapshot,
-} from './__tests__/support'
+} from '@/test/fakes'
 
 function wrapper({ children }: { children: ReactNode }) {
   return <StrictMode>{children}</StrictMode>
@@ -49,6 +49,6 @@ describe('useConversationStore', () => {
     view.unmount()
     expect(timer.pendingCount).toBe(1)
     timer.advance(250)
-    expect(store.isClosed).toBe(true)
+    expect(store.getSnapshot().connection).toBe('offline')
   })
 })

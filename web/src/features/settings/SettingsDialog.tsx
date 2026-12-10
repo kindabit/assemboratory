@@ -1,32 +1,9 @@
 import { useId, useState, type FormEvent } from 'react'
 
-import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { Separator } from '@/components/ui/separator'
+import { Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, RadioGroup, RadioGroupItem, Separator } from '@/components/ui'
 import { cn } from '@/lib/utils'
 
-import {
-  MAX_SPACE_COUNT,
-  MIN_SPACE_COUNT,
-  clampSpaceCount,
-  normalizeEditorSettings,
-  sendModeHint,
-  tabModeHint,
-  type EditorSettings,
-  type SendMode,
-  type TabMode,
-} from './editorSettings'
+import { clampSpaceCount, MAX_SPACE_COUNT, MIN_SPACE_COUNT, normalizeEditorSettings, sendModeHint, tabModeHint, type EditorSettings, type SendMode, type TabMode } from './editorSettings'
 
 export interface SettingsDialogProps {
   open: boolean
@@ -37,11 +14,13 @@ export interface SettingsDialogProps {
   onChange: (settings: EditorSettings) => void
 }
 
-const SEND_MODE_OPTIONS: ReadonlyArray<{
-  value: SendMode
+interface ModeOption<T extends string> {
+  value: T
   label: string
   description: string
-}> = [
+}
+
+const SEND_MODE_OPTIONS: ReadonlyArray<ModeOption<SendMode>> = [
   {
     value: 'ctrl-enter',
     label: 'Ctrl / ⌘ + Enter 发送',
@@ -54,11 +33,7 @@ const SEND_MODE_OPTIONS: ReadonlyArray<{
   },
 ]
 
-const TAB_MODE_OPTIONS: ReadonlyArray<{
-  value: TabMode
-  label: string
-  description: string
-}> = [
+const TAB_MODE_OPTIONS: ReadonlyArray<ModeOption<TabMode>> = [
   {
     value: 'spaces',
     label: '空格',
@@ -71,12 +46,7 @@ const TAB_MODE_OPTIONS: ReadonlyArray<{
   },
 ]
 
-export function SettingsDialog({
-  open,
-  onOpenChange,
-  settings,
-  onChange,
-}: SettingsDialogProps) {
+export function SettingsDialog({ open, onOpenChange, settings, onChange }: SettingsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl">
@@ -102,9 +72,7 @@ interface SettingsFormProps {
 }
 
 function SettingsForm({ settings, onCancel, onSave }: SettingsFormProps) {
-  const [draft, setDraft] = useState<EditorSettings>(() =>
-    normalizeEditorSettings(settings),
-  )
+  const [draft, setDraft] = useState<EditorSettings>(() => normalizeEditorSettings(settings))
   const sendLabelId = useId()
   const tabLabelId = useId()
   const spaceCountId = useId()
@@ -118,9 +86,7 @@ function SettingsForm({ settings, onCancel, onSave }: SettingsFormProps) {
     <form className="flex min-h-0 flex-col" onSubmit={handleSubmit}>
       <DialogHeader>
         <DialogTitle>编辑器设置</DialogTitle>
-        <DialogDescription>
-          发送快捷键与 Tab 行为会保存在本机浏览器中，并自动兼容旧版设置。
-        </DialogDescription>
+        <DialogDescription>发送快捷键与 Tab 行为会保存在本机浏览器中，并自动兼容旧版设置。</DialogDescription>
       </DialogHeader>
 
       <DialogBody className="grid gap-6">
@@ -129,46 +95,18 @@ function SettingsForm({ settings, onCancel, onSave }: SettingsFormProps) {
             <h3 id={sendLabelId} className="text-sm font-medium">
               发送方式
             </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {sendModeHint(draft.sendMode)}
-            </p>
+            <p className="mt-1 text-xs text-muted-foreground">{sendModeHint(draft.sendMode)}</p>
           </div>
           <RadioGroup
             value={draft.sendMode}
-            onValueChange={(value) =>
-              setDraft((previous) => ({
-                ...previous,
-                sendMode: value as SendMode,
-              }))
-            }
+            onValueChange={(value) => setDraft((previous) => ({ ...previous, sendMode: value as SendMode }))}
             className="grid gap-2"
           >
             {SEND_MODE_OPTIONS.map((option) => (
-              <Label
-                key={option.value}
-                htmlFor={`send-${option.value}`}
-                className={cn(
-                  'flex cursor-pointer items-start gap-3 rounded-lg border p-3 font-normal transition-colors',
-                  draft.sendMode === option.value
-                    ? 'border-primary bg-accent'
-                    : 'border-border hover:bg-muted/60',
-                )}
-              >
-                <RadioGroupItem
-                  id={`send-${option.value}`}
-                  value={option.value}
-                  className="mt-0.5"
-                />
-                <span className="grid gap-0.5">
-                  <span className="text-sm font-medium">{option.label}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {option.description}
-                  </span>
-                </span>
-              </Label>
+              <ModeOptionCard key={option.value} option={option} selected={draft.sendMode === option.value} />
             ))}
           </RadioGroup>
-          <p className="rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <p className="rounded-md bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
             使用中文等输入法时，候选词确认期间按 Enter 只会确认候选词，不会发送消息。
           </p>
         </section>
@@ -180,43 +118,15 @@ function SettingsForm({ settings, onCancel, onSave }: SettingsFormProps) {
             <h3 id={tabLabelId} className="text-sm font-medium">
               Tab 键行为
             </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {tabModeHint(draft.tabMode, draft.spaceCount)}
-            </p>
+            <p className="mt-1 text-xs text-muted-foreground">{tabModeHint(draft.tabMode, draft.spaceCount)}</p>
           </div>
           <RadioGroup
             value={draft.tabMode}
-            onValueChange={(value) =>
-              setDraft((previous) => ({
-                ...previous,
-                tabMode: value as TabMode,
-              }))
-            }
+            onValueChange={(value) => setDraft((previous) => ({ ...previous, tabMode: value as TabMode }))}
             className="grid gap-2"
           >
             {TAB_MODE_OPTIONS.map((option) => (
-              <Label
-                key={option.value}
-                htmlFor={`tab-${option.value}`}
-                className={cn(
-                  'flex cursor-pointer items-start gap-3 rounded-lg border p-3 font-normal transition-colors',
-                  draft.tabMode === option.value
-                    ? 'border-primary bg-accent'
-                    : 'border-border hover:bg-muted/60',
-                )}
-              >
-                <RadioGroupItem
-                  id={`tab-${option.value}`}
-                  value={option.value}
-                  className="mt-0.5"
-                />
-                <span className="grid gap-0.5">
-                  <span className="text-sm font-medium">{option.label}</span>
-                  <span className="text-xs text-muted-foreground">
-                    {option.description}
-                  </span>
-                </span>
-              </Label>
+              <ModeOptionCard key={option.value} option={option} selected={draft.tabMode === option.value} />
             ))}
           </RadioGroup>
 
@@ -239,9 +149,7 @@ function SettingsForm({ settings, onCancel, onSave }: SettingsFormProps) {
               onChange={(event) =>
                 setDraft((previous) => ({
                   ...previous,
-                  spaceCount: clampSpaceCount(
-                    Number(event.target.value) || MIN_SPACE_COUNT,
-                  ),
+                  spaceCount: clampSpaceCount(Number(event.target.value) || MIN_SPACE_COUNT),
                 }))
               }
               className="w-20 text-center tabular-nums"
@@ -257,5 +165,23 @@ function SettingsForm({ settings, onCancel, onSave }: SettingsFormProps) {
         <Button type="submit">保存设置</Button>
       </DialogFooter>
     </form>
+  )
+}
+
+function ModeOptionCard<T extends string>({ option, selected }: { option: ModeOption<T>; selected: boolean }) {
+  return (
+    <Label
+      htmlFor={`mode-${option.value}`}
+      className={cn(
+        'flex cursor-pointer items-start gap-3 rounded-lg border p-3 font-normal transition-colors',
+        selected ? 'border-primary/60 bg-primary/10' : 'border-border hover:bg-muted/60',
+      )}
+    >
+      <RadioGroupItem id={`mode-${option.value}`} value={option.value} className="mt-0.5" />
+      <span className="grid gap-0.5">
+        <span className="text-sm font-medium">{option.label}</span>
+        <span className="text-xs text-muted-foreground">{option.description}</span>
+      </span>
+    </Label>
   )
 }

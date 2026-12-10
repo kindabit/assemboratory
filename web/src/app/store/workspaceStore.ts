@@ -5,6 +5,7 @@ import type {
   Provider,
   ServerEvent,
 } from '@/types/contract'
+import { errorMessage } from '@/lib/errors'
 import type { SseConnection, SseHandlers } from '@/lib/sse'
 
 import {
@@ -65,13 +66,7 @@ export interface WorkspaceStoreDependencies extends WorkspaceApi, ConversationAp
 type ServerPhase = 'idle' | 'syncing' | 'live'
 
 function describeError(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message
-  }
-  if (typeof error === 'string' && error.length > 0) {
-    return error
-  }
-  return '服务器事件流连接失败'
+  return errorMessage(error, '服务器事件流连接失败')
 }
 
 function createInitialState(): WorkspaceState {
@@ -136,16 +131,6 @@ export class WorkspaceStore {
   }
 
   readonly getSnapshot = (): WorkspaceState => this.state
-
-  readonly getServerSnapshot = (): WorkspaceState => this.state
-
-  get isDisposed(): boolean {
-    return this.disposed
-  }
-
-  get referenceCount(): number {
-    return this.references
-  }
 
   /** 初始化服务器订阅并拉取 providers/presets/agents；重复调用复用同一 Promise。 */
   initialize(): Promise<void> {
@@ -233,14 +218,6 @@ export class WorkspaceStore {
     })
   }
 
-  toggleAgent(agentId: string): void {
-    if (this.state.openAgentIds.includes(agentId)) {
-      this.closeAgent(agentId)
-    } else {
-      this.openAgent(agentId)
-    }
-  }
-
   /** 获取或创建会话 store，但不增加引用、不启动连接。 */
   ensureConversation(agentId: string): ConversationStore {
     const existing = this.conversations.get(agentId)
@@ -261,15 +238,6 @@ export class WorkspaceStore {
     })
     this.conversations.set(agentId, store)
     return store
-  }
-
-  /** 供 React 生命周期 hook 使用：确保存在并 retain。 */
-  acquireConversation(agentId: string): ConversationStore {
-    return this.ensureConversation(agentId).retain()
-  }
-
-  releaseConversation(agentId: string): void {
-    this.conversations.get(agentId)?.release()
   }
 
   getConversation(agentId: string): ConversationStore | undefined {

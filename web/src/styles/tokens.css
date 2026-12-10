@@ -1,0 +1,99 @@
+/*
+ * 设计令牌 —— 整个界面唯一的颜色、圆角、字体与动效来源。
+ *
+ * 只有深色一套主题：界面的底色是接近黑色的中性色，主题色是深蓝，
+ * 蓝色只出现在按钮、选中态、焦点环这类小面积的地方。
+ * 组件和特性样式只允许引用这里的变量，不写散落的色值。
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* 表面：从最深的海床到浮起的内容层 */
+  --abyss: #070a0f;
+  --background: #0a0d12;
+  --card: #0e1218;
+  --popover: #121820;
+  --muted: #131922;
+  --secondary: #161d27;
+  --accent: #1a222e;
+
+  /* 文字 */
+  --foreground: #e5eaf2;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary-foreground: #cdd5e1;
+  --muted-foreground: #8c98ab;
+  --accent-foreground: #eef2f8;
+
+  /* 主题色：深海蓝 */
+  --primary: #1f4da3;
+  --primary-hover: #2a5cb9;
+  --primary-foreground: #f3f7ff;
+
+  /* 星光：链接、焦点环与细小的高亮 */
+  --star: #a9c8ff;
+  --star-bright: #dce9ff;
+  --ring: #7ba7ee;
+
+  /* 语义状态：柔和，不刺眼 */
+  --success: #62cfae;
+  --warning: #dfb46d;
+  --destructive: #e0847a;
+
+  /* 线条 */
+  --border: #1c232f;
+  --input: #283142;
+  --hairline: rgb(169 200 255 / 8%);
+  --scrollbar-thumb: #263042;
+
+  /* 圆角 */
+  --radius: 0.75rem;
+
+  /* 阴影与光晕 */
+  --shadow-pop: 0 18px 50px -12px rgb(0 0 0 / 0.65);
+  --shadow-dialog: 0 30px 90px -20px rgb(0 0 0 / 0.8);
+  --glow-primary: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 0 0 1px rgb(123 167 238 / 0.28), 0 8px 24px -8px rgb(31 77 163 / 0.6);
+  --glow-star: 0 0 10px 1px rgb(169 200 255 / 0.4);
+
+  /* 动效 */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 150ms;
+
+  /* 布局 */
+  --sidebar-width: 17.5rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-star: var(--star);
+  --color-star-bright: var(--star-bright);
+  --color-ring: var(--ring);
+  --color-border: var(--border);
+  --color-input: var(--input);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}

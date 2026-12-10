@@ -1,9 +1,57 @@
-.agent-config-form { display: flex; min-height: 0; flex: 1; flex-direction: column; }
-.agent-config-body { display: grid; gap: 18px; }
-.agent-config-cwd { display: grid; gap: 5px; padding: 10px 12px; border-radius: var(--radius); background: var(--muted); color: var(--muted-foreground); font-size: 12px; }
-.agent-config-cwd code { overflow-wrap: anywhere; color: var(--foreground); font-family: var(--font-mono); }
-.agent-config-note { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.6; }
-.agent-config-auto { display: flex; align-items: flex-start; gap: 9px; padding: 11px; border: 1px solid var(--border); border-radius: var(--radius); }
-.agent-config-auto span { display: grid; gap: 4px; font-size: 13px; }
-.agent-config-auto small { color: var(--muted-foreground); font-size: 11px; }
-.agent-config-error { margin: 0; color: var(--destructive); font-size: 12px; overflow-wrap: anywhere; }
+/* Agent 配置与缓存保活对话框里共用的几块布局。 */
+
+.agent-config-form {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.agent-config-body {
+  display: grid;
+  gap: 1.125rem;
+}
+
+.agent-config-cwd {
+  display: grid;
+  gap: 0.3125rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: 0.75rem;
+}
+
+.agent-config-cwd code {
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.agent-config-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.agent-config-auto {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+}
+
+.agent-config-auto span {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.8125rem;
+}
+
+.agent-config-auto small {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}

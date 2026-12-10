@@ -1,17 +1,7 @@
 /**
- * 媒体能力与待发送附件的类型。
- *
- * `Agent` / `Provider` / `Model` / `Media` / `Modality` 直接复用共享契约
- * （`@/types/contract`，camelCase DTO）；本文件只保留 feature 私有的运行时状态。
+ * 媒体功能的运行时类型。`Agent` / `Provider` / `Model` / `Media` 等后端 DTO
+ * 直接从 `@/types/contract` 引入，这里只放 feature 自己的状态。
  */
-
-export type {
-  Agent,
-  Media,
-  Modality,
-  Model,
-  Provider,
-} from '@/types/contract'
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'file'
 

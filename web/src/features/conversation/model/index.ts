@@ -41,7 +41,3 @@ export type {
   LiveToolCall,
   ReceivedAgentEvent,
 } from './types'
-
-// Agent 面板等跨 feature 组件通过会话模型读取树辅助函数。
-export { hasChildAgents } from '@/features/agents/model'
-

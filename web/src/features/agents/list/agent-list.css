@@ -1,0 +1,120 @@
+/* 侧栏 Agent 列表。 */
+
+.agent-list {
+  display: grid;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-item {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) 2rem;
+  align-items: center;
+  padding-left: calc(var(--agent-depth, 0) * 0.875rem);
+  border-radius: var(--radius-md);
+  transition: background-color var(--duration-fast);
+}
+
+.agent-item:hover,
+.agent-item:focus-within {
+  background: rgb(169 200 255 / 5%);
+}
+
+.agent-item.is-open {
+  background: rgb(169 200 255 / 8%);
+  box-shadow: inset 2px 0 0 var(--star);
+}
+
+.agent-item__toggle {
+  display: grid;
+  width: 1.25rem;
+  height: 2rem;
+  place-items: center;
+  border: 0;
+  border-radius: 0.25rem;
+  color: var(--muted-foreground);
+  background: transparent;
+}
+
+.agent-item__toggle:hover {
+  color: var(--foreground);
+}
+
+.agent-item__toggle svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  transition: transform 0.15s var(--ease-out);
+}
+
+.agent-item__toggle .is-expanded {
+  transform: rotate(90deg);
+}
+
+.agent-item__main {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5rem 0.25rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  background: transparent;
+  text-align: left;
+  transition: color var(--duration-fast);
+}
+
+.agent-item__main:hover,
+.agent-item.is-open .agent-item__main {
+  color: var(--foreground);
+}
+
+.agent-item.is-archived .agent-item__main {
+  opacity: 0.6;
+}
+
+.agent-item__copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 0.1875rem;
+}
+
+.agent-item__copy strong,
+.agent-item__copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-item__copy strong {
+  font-size: 0.8125rem;
+  font-weight: 550;
+}
+
+.agent-item__copy small {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+
+.agent-item__menu {
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+.agent-item:hover .agent-item__menu,
+.agent-item:focus-within .agent-item__menu,
+.agent-item__menu[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.agent-list-empty {
+  margin: 0;
+  padding: 1.75rem 1rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.8;
+  text-align: center;
+}

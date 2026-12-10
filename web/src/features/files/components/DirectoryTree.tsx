@@ -1,24 +1,11 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-} from 'react'
-import {
-  AlertCircle,
-  ChevronRight,
-  FileText,
-  Folder,
-  FolderOpen,
-  Loader2,
-} from 'lucide-react'
+import { useState, type CSSProperties } from 'react'
+import { AlertCircle, ChevronRight, FileText, Folder, FolderOpen } from 'lucide-react'
 
+import { Button, Spinner } from '@/components/ui'
 import { listDirectory } from '@/lib/api'
-import type { DirectoryEntry, DirectoryListing, FileEntry } from '@/types/contract'
-import { Button } from '@/components/ui/button'
+import { useAsyncResource } from '@/lib/useAsyncResource'
 import { cn } from '@/lib/utils'
-import { errorMessage } from '../errors'
+import type { DirectoryEntry, DirectoryListing, FileEntry } from '@/types/contract'
 
 interface DirectoryTreeProps {
   listing: DirectoryListing | null
@@ -95,62 +82,12 @@ function DirectoryTreeNode({
   refreshVersion,
 }: DirectoryTreeNodeProps) {
   const [expanded, setExpanded] = useState(false)
-  const [listing, setListing] = useState<DirectoryListing | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const requestRef = useRef(0)
-  const lastRefreshRef = useRef(refreshVersion)
-
-  const load = useCallback(async () => {
-    const request = requestRef.current + 1
-    requestRef.current = request
-    setLoading(true)
-    setError(null)
-    try {
-      const result = await listDirectory(entry.path)
-      if (requestRef.current !== request) {
-        return
-      }
-      setListing(result)
-    } catch (loadError) {
-      if (requestRef.current !== request) {
-        return
-      }
-      setError(errorMessage(loadError))
-    } finally {
-      if (requestRef.current === request) {
-        setLoading(false)
-      }
-    }
-  }, [entry.path])
-
-  useEffect(
-    () => () => {
-      requestRef.current += 1
-    },
-    [],
-  )
-
-  useEffect(() => {
-    if (lastRefreshRef.current === refreshVersion) {
-      return
-    }
-    lastRefreshRef.current = refreshVersion
-    if (expanded) {
-      void load()
-    }
-  }, [expanded, load, refreshVersion])
-
-  const toggle = () => {
-    if (expanded) {
-      setExpanded(false)
-      return
-    }
-    setExpanded(true)
-    if (listing === null && !loading) {
-      void load()
-    }
-  }
+  // 折叠时保留已读到的内容；再次展开不会重复请求，目录刷新时才会重新读取。
+  const { data: listing, loading, error, reload } = useAsyncResource(() => listDirectory(entry.path), entry.path + ':' + refreshVersion, {
+    enabled: expanded,
+    resetWhenDisabled: false,
+    reloadOnEnable: false,
+  })
 
   const empty =
     listing !== null &&
@@ -167,7 +104,7 @@ function DirectoryTreeNode({
         className="files-tree-row files-tree-directory-row"
         style={depthStyle(depth)}
         title={entry.path}
-        onClick={toggle}
+        onClick={() => setExpanded((value) => !value)}
       >
         <ChevronRight
           className={cn(
@@ -182,19 +119,13 @@ function DirectoryTreeNode({
           <Folder className="files-tree-icon files-tree-icon-folder" aria-hidden="true" />
         )}
         <span className="files-tree-name">{entry.name}</span>
-        {loading ? (
-          <Loader2 className="files-tree-spinner" aria-label="正在读取" />
-        ) : null}
+        {loading ? <Spinner className="files-tree-spinner" aria-label="正在读取" /> : null}
       </button>
 
       {expanded ? (
         <div className="files-tree-group" role="group">
           {error !== null ? (
-            <TreeError
-              depth={depth + 1}
-              message={error}
-              onRetry={() => void load()}
-            />
+            <TreeError depth={depth + 1} message={error} onRetry={reload} />
           ) : null}
 
           {listing !== null ? (

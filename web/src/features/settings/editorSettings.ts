@@ -131,6 +131,7 @@ export function serializeEditorSettings(settings: EditorSettings): string {
   return JSON.stringify(normalizeEditorSettings(settings))
 }
 
+/** 浏览器本地存储；隐私模式等环境下不可用时返回 null。 */
 function browserStorage(): Storage | null {
   try {
     if (typeof window === 'undefined') {

@@ -1,21 +1,7 @@
 import { useEffect } from 'react'
-import {
-  Download,
-  ExternalLink,
-  FileQuestion,
-  Music,
-} from 'lucide-react'
-import {
-  Dialog,
-  DialogBody,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Download, ExternalLink, FileQuestion, Music } from 'lucide-react'
+
+import { Button, buttonVariants, Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui'
 import { formatBytes } from './modality'
 import { revokeBlobUrl } from './objectUrl'
 import { previewKind } from './previewKind'
@@ -57,31 +43,21 @@ export function MediaPreviewDialog({ preview, onClose }: MediaPreviewDialogProps
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="media-preview-body">
-            {kind === 'image' && (
-              <img className="media-preview-image" src={preview.url} alt={preview.name} />
-            )}
-            {kind === 'video' && (
-              <video className="media-preview-video" src={preview.url} controls />
-            )}
+            {kind === 'image' && <img className="media-preview-image" src={preview.url} alt={preview.name} />}
+            {kind === 'video' && <video className="media-preview-video" src={preview.url} controls />}
             {kind === 'audio' && (
               <div className="media-preview-audio">
-                <span className="media-preview-audio-mark">
+                <span className="media-preview-mark">
                   <Music aria-hidden="true" />
                 </span>
                 <p>{preview.name}</p>
                 <audio src={preview.url} controls />
               </div>
             )}
-            {kind === 'embedded' && (
-              <iframe
-                className="media-preview-frame"
-                src={preview.url}
-                title={preview.name}
-              />
-            )}
+            {kind === 'embedded' && <iframe className="media-preview-frame" src={preview.url} title={preview.name} />}
             {kind === 'unsupported' && (
               <div className="media-preview-unsupported">
-                <span className="media-preview-file-mark">
+                <span className="media-preview-mark">
                   <FileQuestion aria-hidden="true" />
                 </span>
                 <h3>此类型无法内嵌预览</h3>

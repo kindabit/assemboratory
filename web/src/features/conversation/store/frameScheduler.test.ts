@@ -6,7 +6,7 @@ import {
   FrameScheduler,
   MAX_FRAME_INTERVAL_MS,
 } from './frameScheduler'
-import { ManualFrameDriver } from './__tests__/support'
+import { ManualFrameDriver } from '@/test/fakes'
 
 describe('adjustedFrameInterval', () => {
   it('超过 12ms 临时降频，低于 6ms 再逐步恢复', () => {

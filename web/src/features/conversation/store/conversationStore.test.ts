@@ -13,7 +13,7 @@ import {
   messages,
   ManualFrameDriver,
   snapshot,
-} from './__tests__/support'
+} from '@/test/fakes'
 
 interface Harness {
   readonly store: ConversationStore
@@ -120,7 +120,6 @@ describe('ConversationStore 初始化与生命周期', () => {
     value.store.close()
 
     expect(connection?.closeCalls).toBe(1)
-    expect(value.store.isClosed).toBe(true)
     expect(value.store.getSnapshot().connection).toBe('offline')
     expect(value.timer.pendingCount).toBe(0)
   })
@@ -140,7 +139,7 @@ describe('ConversationStore 初始化与生命周期', () => {
 
     store.release()
     timer.advance(250)
-    expect(store.isClosed).toBe(true)
+    expect(store.getSnapshot().connection).toBe('offline')
   })
 
   it('断线后重新订阅并重新请求快照，旧连接事件被忽略', async () => {
@@ -236,7 +235,8 @@ describe('ConversationStore 历史分页', () => {
     const request = value.store.loadOlderHistory()
 
     // 模拟一次重连快照：代次递增，旧历史请求失效。
-    value.store.reconnect()
+    value.connector.connections[0]?.fail('lagged')
+    value.timer.advance(500)
     value.connector.connections[1]?.resolveReady()
     await waitFor(
       () => value.store.getSnapshot().connection === 'connected',

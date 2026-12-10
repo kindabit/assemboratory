@@ -6,8 +6,7 @@
  * 绝对截止时间的换算，方便新的 Agent 配置组件复用。
  */
 
-export const MILLISECONDS_PER_HOUR = 60 * 60 * 1_000
-export const I64_UPPER_BOUND_EXCLUSIVE = 9_223_372_036_854_775_808
+const MILLISECONDS_PER_HOUR = 60 * 60 * 1_000
 
 export const CACHE_HEARTBEAT_DURATION_ERROR =
   '保活时长必须是有限的非负数值，且换算后的截止时间不能超出 i64 范围'
@@ -77,17 +76,4 @@ export function cacheHeartbeatDeadlineForSave(
     return initialDeadline
   }
   return cacheHeartbeatDeadline(value, nowMs)
-}
-
-export function cacheHeartbeatValidationError(
-  interval: number,
-  minimalContext: number,
-): string | null {
-  if (interval < 0) {
-    return '心跳间隔不能为负数'
-  }
-  if (minimalContext < 0) {
-    return '最小上下文不能为负数'
-  }
-  return null
 }

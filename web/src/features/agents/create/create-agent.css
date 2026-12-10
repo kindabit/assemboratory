@@ -1,8 +1,4 @@
-/* 新建 Agent 对话框与目录选择器。仅使用 shadcn 主题变量，避免全局样式。 */
-
-.create-agent-dialog {
-  max-width: 40rem;
-}
+/* 新建 Agent 对话框与目录选择器。只使用设计令牌。 */
 
 .create-agent-form {
   display: flex;
@@ -39,22 +35,6 @@
   color: var(--muted-foreground);
 }
 
-.create-agent-error {
-  margin: 0;
-  font-size: 0.8125rem;
-  color: var(--destructive);
-}
-
-.create-agent-spinner {
-  animation: create-agent-spin 0.9s linear infinite;
-}
-
-@keyframes create-agent-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* ---- 目录选择器 ---- */
 
 .directory-picker {
@@ -75,14 +55,14 @@
   min-width: 0;
   flex: 1 1 12rem;
   overflow: hidden;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--foreground);
+  background: var(--muted);
+  font-size: 0.8125rem;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border-radius: calc(var(--radius) - 0.25rem);
-  border: 1px solid var(--border);
-  background: var(--muted);
-  padding: 0.375rem 0.5rem;
-  font-size: 0.8125rem;
-  color: var(--foreground);
 }
 
 .directory-picker__selected {
@@ -97,9 +77,10 @@
 .directory-picker__selected code {
   min-width: 0;
   overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--foreground);
 }
 
 .directory-picker__list {
@@ -109,8 +90,8 @@
   min-height: 6rem;
   overflow-y: auto;
   border: 1px solid var(--border);
-  border-radius: calc(var(--radius) - 0.125rem);
-  background: var(--card);
+  border-radius: var(--radius-md);
+  background: var(--background);
 }
 
 .directory-picker__entry {
@@ -121,32 +102,23 @@
   padding: 0.4375rem 0.75rem;
   border: 0;
   border-bottom: 1px solid var(--border);
+  color: var(--foreground);
   background: transparent;
   font: inherit;
   font-size: 0.8125rem;
   text-align: left;
-  color: var(--foreground);
+  transition: background-color var(--duration-fast);
 }
 
 .directory-picker__entry:last-child {
   border-bottom: 0;
 }
 
-.directory-picker__entry--directory {
-  cursor: pointer;
-}
-
-.directory-picker__entry--directory:hover {
+.directory-picker__entry:not(.directory-picker__entry--file):hover {
   background: var(--accent);
-  color: var(--accent-foreground);
 }
 
-.directory-picker__entry--directory:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
-}
-
-.directory-picker__entry--directory:disabled {
+.directory-picker__entry:disabled {
   cursor: not-allowed;
   opacity: 0.6;
 }
@@ -157,18 +129,14 @@
 }
 
 .directory-picker__icon {
-  flex: none;
   width: 1rem;
   height: 1rem;
+  flex: none;
   color: var(--muted-foreground);
 }
 
-.directory-picker__entry--directory .directory-picker__icon {
-  color: var(--primary);
-}
-
-.directory-picker__icon--spin {
-  animation: create-agent-spin 0.9s linear infinite;
+.directory-picker__entry:not(.directory-picker__entry--file) .directory-picker__icon {
+  color: var(--star);
 }
 
 .directory-picker__name {
@@ -185,18 +153,4 @@
   margin: 0;
   font-size: 0.8125rem;
   color: var(--muted-foreground);
-}
-
-.directory-picker__error {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.4375rem 0.5rem;
-  border: 1px solid color-mix(in srgb, var(--destructive) 35%, transparent);
-  border-radius: calc(var(--radius) - 0.25rem);
-  background: color-mix(in srgb, var(--destructive) 8%, transparent);
-  font-size: 0.8125rem;
-  color: var(--destructive);
 }

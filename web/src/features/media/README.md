@@ -1,12 +1,12 @@
 # media
 
-早期前端的附件选择与历史媒体展示的 React 迁移。
+附件选择与历史媒体展示。
 
 ## 目录
 
 | 文件 | 职责 |
 | --- | --- |
-| `types.ts` | 复用 `@/types/contract` 的 camelCase DTO，并声明 `PendingAttachment` 等运行时类型 |
+| `types.ts` | feature 私有的运行时类型（`PendingAttachment`、`AttachmentPreviewDescriptor` 等）；后端 DTO 直接从 `@/types/contract` 引入 |
 | `modality.ts` | 模型 `inputModalities` 校验、MIME 识别、附件能力文案、字节格式化 |
 | `preview.ts` | Canvas WebP 预览生成与尺寸/质量重试计划 |
 | `previewKind.ts` | 预览类型判定（image/video/audio/embedded/unsupported） |
@@ -15,6 +15,7 @@
 | `usePendingAttachments.ts` | 待发送附件状态、校验、预览生成与 Object URL 生命周期 |
 | `MediaPreviewDialog.tsx` | 图片/视频/音频/文本/PDF/未知类型的预览 Dialog |
 | `MediaList.tsx` | 历史媒体缩略图、预览与下载 |
+| `index.ts` | 公开入口：只导出其它模块使用的组件、hook 与函数 |
 
 ## 模型能力与附件校验
 
@@ -53,7 +54,7 @@ interface PendingAttachment {
 
 - 历史图片缩略图直接使用 `GET /blob/get-preview/{id}`（`hasPreview` 为 true 时）。
 - 视频使用原文件 `<video preload="metadata">` 作为缩略图，音频/文件使用图标。
-- 点击缩略图或“预览”打开 Dialog；Dialog 内使用 `GET /blob/get-media/{id}` 原始文件。
+- 点击缩略图或预览按钮打开 Dialog；Dialog 内使用 `GET /blob/get-media/{id}` 原始文件。
 - 下载链接直接指向原文件，带 `download` 属性。
 
 ## Blob URL 与 API 路径

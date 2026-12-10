@@ -1,52 +1,133 @@
-import { memo, useLayoutEffect, useRef } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef } from 'react'
 import { ArrowDownToLine, CornerDownRight, History } from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import { MediaList } from '@/features/media'
+
+import { Button, EmptyState } from '@/components/ui'
 import { MarkdownView } from '@/features/markdown'
+import { MediaList } from '@/features/media'
 import { userMessageCutIn } from '@/lib/api'
-import type { ConversationStore } from '../store'
+import { errorMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
+import type { Message, MessageType } from '@/types/contract'
 import type { ConversationState } from '../model'
-import type { Message } from '@/types/contract'
+import type { ConversationStore } from '../store'
 import { LiveResponse } from './LiveResponse'
 import { splitMessageSource } from './messageContent'
 
-function formatTime(timestamp: number) {
-  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(timestamp)
+const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
+
+const MESSAGE_LABELS: Record<MessageType, string> = {
+  User: '你',
+  System: '系统',
+  Cot: '思考过程',
+  Output: 'Agent',
+  ToolCall: '工具调用',
+  ToolResult: '工具结果',
+}
+
+function formatTime(timestamp: number): string {
+  return timeFormat.format(timestamp)
+}
+
+/** 工具参数或结果的第一行有效文本，用作折叠状态的预览。 */
+function previewLine(text: string | null): string {
+  const head = text?.slice(0, 2000) ?? ''
+  return head.split('\n').find((line) => line.trim() !== '')?.trim() ?? ''
 }
 
 function UserMessageContent({ text }: { text: string }) {
   const { source, body } = splitMessageSource(text)
-  return <>
-    {source && <div className="message-source">{source}</div>}
-    {body && <div className="message-user-text">{body}</div>}
-  </>
+  return (
+    <>
+      {source && <div className="message-source">{source}</div>}
+      {body && <div className="message-user-text">{body}</div>}
+    </>
+  )
 }
 
-export const MessageCard = memo(function MessageCard({ message, inbox = false, onError }: { message: Message; inbox?: boolean; onError(message: string): void }) {  const type = message.messageType
-  const label = inbox ? 'Inbox' : type === 'User' ? '你' : type === 'System' ? 'System' : type === 'Cot' ? '思考过程' : type === 'ToolCall' ? message.toolName ?? '工具调用' : type === 'ToolResult' ? '工具结果' : 'Agent'
-  async function cutIn() {
-    try { await userMessageCutIn(message.id) }
-    catch (error) { onError(`插队失败：${error instanceof Error ? error.message : String(error)}`) }
+function MessageBody({ message }: { message: Message }) {
+  switch (message.messageType) {
+    case 'User':
+      return <UserMessageContent text={message.text ?? ''} />
+    case 'Cot':
+      return (
+        <details className="message-cot">
+          <summary>思考过程 · 点击展开</summary>
+          <MarkdownView text={message.text ?? ''} />
+        </details>
+      )
+    case 'ToolCall':
+      return (
+        <details className="message-tool">
+          <summary>
+            <span className="message-tool-preview">{previewLine(message.toolArguments) || '无参数'}</span>
+          </summary>
+          <code>{message.toolCallId}</code>
+          <pre>{message.toolArguments}</pre>
+        </details>
+      )
+    case 'ToolResult':
+      return (
+        <details className="message-tool-result">
+          <summary>
+            <span className="message-tool-preview">{previewLine(message.text) || '无内容'}</span>
+          </summary>
+          <pre>{message.text}</pre>
+        </details>
+      )
+    default:
+      return <MarkdownView text={message.text ?? ''} />
   }
-  const content = type === 'Cot'
-    ? <details className="message-cot"><summary>思考过程 · 点击展开</summary><MarkdownView text={message.text ?? ''} /></details>
-    : type === 'ToolCall'
-      ? <div className="message-tool"><code>{message.toolCallId}</code><pre>{message.toolArguments}</pre></div>
-      : type === 'ToolResult'
-        ? <pre className="message-tool-result">{message.text}</pre>
-        : type === 'User'
-          ? <UserMessageContent text={message.text ?? ''} />
-          : <MarkdownView text={message.text ?? ''} />
-  return <article className={`message-card message-${type.toLowerCase()} ${inbox ? 'message-inbox' : ''}`} data-message-id={message.id} data-inbox={inbox}>
-    <header className="message-meta"><span>{label}</span>{type === 'User' && !inbox && <em>用户</em>}<time>{formatTime(message.createdAt)}</time>{inbox && !message.cutIn && <Button variant="ghost" size="sm" onClick={() => void cutIn()}><CornerDownRight />插队</Button>}</header>
-    {content}
-    <MediaList medias={message.medias} />
-  </article>
+}
+
+export interface MessageCardProps {
+  message: Message
+  /** 仍在 inbox 中、尚未被 Agent 处理的待发送消息。 */
+  inbox?: boolean
+  onError(message: string): void
+}
+
+export const MessageCard = memo(function MessageCard({ message, inbox = false, onError }: MessageCardProps) {
+  const { messageType } = message
+  const label = inbox ? '待发送' : messageType === 'ToolCall' ? (message.toolName ?? MESSAGE_LABELS.ToolCall) : MESSAGE_LABELS[messageType]
+
+  async function cutIn() {
+    try {
+      await userMessageCutIn(message.id)
+    } catch (error) {
+      onError(`插队失败：${errorMessage(error)}`)
+    }
+  }
+
+  return (
+    <article className={cn('message-card', `message-${messageType.toLowerCase()}`, inbox && 'message-inbox')} data-message-id={message.id} data-inbox={inbox}>
+      <header className="message-meta">
+        <span>{label}</span>
+        <time>{formatTime(message.createdAt)}</time>
+        {inbox && !message.cutIn ? (
+          <Button variant="ghost" size="sm" onClick={() => void cutIn()}>
+            <CornerDownRight />
+            插队
+          </Button>
+        ) : null}
+      </header>
+      <MessageBody message={message} />
+      <MediaList medias={message.medias} />
+    </article>
+  )
 })
 
-export function MessageList({ store, state, onError }: { store: ConversationStore; state: ConversationState; onError(message: string): void }) {
+export interface MessageListProps {
+  store: ConversationStore
+  state: ConversationState
+  onError(message: string): void
+}
+
+export function MessageList({ store, state, onError }: MessageListProps) {
   const viewport = useRef<HTMLDivElement>(null)
-  const messages = [...state.messages, ...state.inbox].sort((left, right) => left.createdAt - right.createdAt || left.id - right.id)
+  const { messages, inboxIds } = useMemo(() => {
+    const merged = [...state.messages, ...state.inbox].sort((left, right) => left.createdAt - right.createdAt || left.id - right.id)
+    return { messages: merged, inboxIds: new Set(state.inbox.map((item) => item.id)) }
+  }, [state.messages, state.inbox])
 
   useLayoutEffect(() => {
     const node = viewport.current
@@ -57,12 +138,13 @@ export function MessageList({ store, state, onError }: { store: ConversationStor
     const node = viewport.current
     const before = state.history.oldestMessageId
     if (!node || before === null || state.history.loading) return
-    const anchor = node.querySelector(`[data-message-id="${before}"][data-inbox="false"]`)
+    const selector = `[data-message-id="${before}"][data-inbox="false"]`
+    const anchor = node.querySelector(selector)
     const previousTop = anchor?.getBoundingClientRect().top
     const previousScroll = node.scrollTop
     await store.loadOlderHistory()
     requestAnimationFrame(() => {
-      const nextAnchor = node.querySelector(`[data-message-id="${before}"][data-inbox="false"]`)
+      const nextAnchor = node.querySelector(selector)
       if (nextAnchor && previousTop !== undefined) {
         const delta = nextAnchor.getBoundingClientRect().top - previousTop
         node.scrollTop = previousScroll + delta
@@ -70,19 +152,32 @@ export function MessageList({ store, state, onError }: { store: ConversationStor
     })
   }
 
-  return <div className="message-viewport" ref={viewport} onScroll={(event) => {
-    const node = event.currentTarget
-    store.setFollowOutput(node.scrollHeight - node.scrollTop - node.clientHeight < 48)
-  }}>
-    <div className="message-column">
-      {state.history.hasMore && <Button variant="outline" size="sm" className="history-button" disabled={state.history.loading} onClick={() => void loadHistory()}><History />{state.history.loading ? '读取中…' : '加载更早消息'}</Button>}
-      {state.history.error && <p className="message-error">{state.history.error}</p>}
-      {messages.length === 0 && !state.live.hasContent && <div className="conversation-empty"><ArrowDownToLine /><h3>从一个想法开始</h3><p>发送消息，或让 Agent 在当前工作目录中执行一项任务。</p></div>}
-      {messages.map((message) => {
-        const inbox = state.inbox.some((item) => item.id === message.id)
-        return <MessageCard key={`${inbox ? 'inbox' : 'message'}-${message.id}`} message={message} inbox={inbox} onError={onError} />
-      })}
-      <LiveResponse live={state.live} />
+  return (
+    <div
+      className="message-viewport"
+      ref={viewport}
+      onScroll={(event) => {
+        const node = event.currentTarget
+        store.setFollowOutput(node.scrollHeight - node.scrollTop - node.clientHeight < 48)
+      }}
+    >
+      <div className="message-column">
+        {state.history.hasMore ? (
+          <Button variant="outline" size="sm" className="history-button" disabled={state.history.loading} onClick={() => void loadHistory()}>
+            <History />
+            {state.history.loading ? '读取中…' : '加载更早消息'}
+          </Button>
+        ) : null}
+        {state.history.error ? <p className="message-error">{state.history.error}</p> : null}
+        {messages.length === 0 && !state.live.hasContent ? (
+          <EmptyState icon={<ArrowDownToLine />} title="从一个想法开始" description="发送消息，或让 Agent 在当前工作目录中执行一项任务。" className="conversation-empty" />
+        ) : null}
+        {messages.map((message) => {
+          const inbox = inboxIds.has(message.id)
+          return <MessageCard key={`${inbox ? 'inbox' : 'message'}-${message.id}`} message={message} inbox={inbox} onError={onError} />
+        })}
+        <LiveResponse live={state.live} />
+      </div>
     </div>
-  </div>
+  )
 }

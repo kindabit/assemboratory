@@ -1,4 +1,4 @@
-import type { Agent } from '@/types/contract'
+import type { Agent, AgentCommand } from '@/types/contract'
 
 export interface AgentTreeRow {
   readonly agent: Agent
@@ -27,11 +27,7 @@ export function buildAgentTreeRows(
 
   for (const agent of agents) {
     const parentId = agent.parentId
-    if (
-      parentId !== null &&
-      parentId !== agent.id &&
-      ids.has(parentId)
-    ) {
+    if (parentId !== null && parentId !== agent.id && ids.has(parentId)) {
       const siblings = children.get(parentId)
       if (siblings === undefined) {
         children.set(parentId, [agent])
@@ -46,28 +42,6 @@ export function buildAgentTreeRows(
   const rows: AgentTreeRow[] = []
   const visited = new Set<string>()
 
-  const visit = (agent: Agent, depth: number): void => {
-    if (visited.has(agent.id)) {
-      return
-    }
-    visited.add(agent.id)
-    const childNodes = children.get(agent.id) ?? []
-    const collapsed = collapsedIds.has(agent.id)
-    rows.push({
-      agent,
-      depth,
-      hasChildren: childNodes.length > 0,
-      collapsed,
-    })
-    for (const child of childNodes) {
-      if (collapsed) {
-        markSubtree(child)
-      } else {
-        visit(child, depth + 1)
-      }
-    }
-  }
-
   const markSubtree = (agent: Agent): void => {
     if (visited.has(agent.id)) {
       return
@@ -75,6 +49,23 @@ export function buildAgentTreeRows(
     visited.add(agent.id)
     for (const child of children.get(agent.id) ?? []) {
       markSubtree(child)
+    }
+  }
+
+  const visit = (agent: Agent, depth: number): void => {
+    if (visited.has(agent.id)) {
+      return
+    }
+    visited.add(agent.id)
+    const childNodes = children.get(agent.id) ?? []
+    const collapsed = collapsedIds.has(agent.id)
+    rows.push({ agent, depth, hasChildren: childNodes.length > 0, collapsed })
+    for (const child of childNodes) {
+      if (collapsed) {
+        markSubtree(child)
+      } else {
+        visit(child, depth + 1)
+      }
     }
   }
 
@@ -90,71 +81,26 @@ export function buildAgentTreeRows(
   return rows
 }
 
-export function hasChildAgents(
-  agents: readonly Agent[],
-  agentId: string,
-): boolean {
+export function hasChildAgents(agents: readonly Agent[], agentId: string): boolean {
   return agents.some((agent) => agent.parentId === agentId)
 }
 
-/** 收集从 `agentId` 开始的所有后代 ID（不含自身）。 */
-export function collectDescendantIds(
-  agents: readonly Agent[],
-  agentId: string,
-): Set<string> {
-  const children = new Map<string, string[]>()
-  for (const agent of agents) {
-    if (agent.parentId === null || agent.parentId === agent.id) {
-      continue
-    }
-    const siblings = children.get(agent.parentId)
-    if (siblings === undefined) {
-      children.set(agent.parentId, [agent.id])
-    } else {
-      siblings.push(agent.id)
-    }
-  }
-
-  const result = new Set<string>()
-  const pending = [...(children.get(agentId) ?? [])]
-  while (pending.length > 0) {
-    const id = pending.pop()
-    if (id === undefined || result.has(id)) {
-      continue
-    }
-    result.add(id)
-    pending.push(...(children.get(id) ?? []))
-  }
-  return result
+export interface AgentCommandOption {
+  command: AgentCommand
+  label: string
 }
 
-/**
- * 判断把 `agentId` 的父级改为 `parentId` 是否会形成循环。
- * 供未来的父级编辑/创建子 Agent UI 使用。
- */
-export function wouldCreateAgentCycle(
-  agents: readonly Agent[],
-  agentId: string,
-  parentId: string | null,
-): boolean {
-  if (parentId === null) {
-    return false
+/** 当前状态下允许发送的命令：运行中可以暂停，暂停或停止后可以恢复，Actor 存活时可以停止。 */
+export function availableAgentCommands(agent: Pick<Agent, 'actorState' | 'actorRunning'>): AgentCommandOption[] {
+  const commands: AgentCommandOption[] = []
+  if (agent.actorState === 'Running') {
+    commands.push({ command: 'Pause', label: '暂停' })
   }
-  if (parentId === agentId) {
-    return true
+  if (agent.actorState === 'Paused' || agent.actorState === 'Stopped') {
+    commands.push({ command: 'Resume', label: '恢复' })
   }
-  const byId = new Map(agents.map((agent) => [agent.id, agent]))
-  let current: string | null = parentId
-  const visited = new Set<string>()
-  while (current !== null) {
-    if (current === agentId) {
-      return true
-    }
-    if (visited.has(current)) {
-      return false
-    }
-    visited.add(current)
-    current = byId.get(current)?.parentId ?? null
+  if (agent.actorRunning) {
+    commands.push({ command: 'Stop', label: '停止' })
   }
-  return false
+  return commands
 }

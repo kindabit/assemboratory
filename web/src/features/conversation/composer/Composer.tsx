@@ -1,36 +1,7 @@
-import {
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ChangeEvent,
-  type ClipboardEvent as ReactClipboardEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from 'react'
-import {
-  AlertCircle,
-  File as FileIcon,
-  Image as ImageIcon,
-  Loader2,
-  Music,
-  Paperclip,
-  Send,
-  Video,
-  X,
-} from 'lucide-react'
-import { Button } from '@/components/ui/button'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { cn } from '@/lib/utils'
-import {
-  editorSendIntent,
-  isImeComposing,
-  normalizeEditorSettings,
-} from '@/features/settings'
+import { useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { AlertCircle, File as FileIcon, Image as ImageIcon, Music, Paperclip, Send, Video, X } from 'lucide-react'
+
+import { Button, IconButton, Spinner } from '@/components/ui'
 import {
   acceptedMimeTypes,
   attachmentCapabilityLabel,
@@ -42,15 +13,11 @@ import {
   type AttachmentPreviewDescriptor,
   type PendingAttachment,
 } from '@/features/media'
+import { editorSendIntent, isImeComposing, normalizeEditorSettings, sendModeHint, tabModeHint } from '@/features/settings'
+import { errorMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
 import type { ComposerProps, ComposerSubmission } from './types'
-import { sendHint, tabHint } from './hints'
 import './composer.css'
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === 'string' && error) return error
-  return '消息发送失败，请重试'
-}
 
 function AttachmentIcon({ file }: { file: File }) {
   const kind = mediaKind(file.type)
@@ -60,37 +27,15 @@ function AttachmentIcon({ file }: { file: File }) {
   return <FileIcon aria-hidden="true" />
 }
 
-function AttachmentChip({
-  attachment,
-  disabled,
-  onPreview,
-  onRemove,
-}: {
-  attachment: PendingAttachment
-  disabled: boolean
-  onPreview: (attachment: PendingAttachment) => void
-  onRemove: (id: string) => void
-}) {
+function AttachmentChip({ attachment, disabled, onPreview, onRemove }: { attachment: PendingAttachment; disabled: boolean; onPreview: (attachment: PendingAttachment) => void; onRemove: (id: string) => void }) {
   const name = attachment.file.name || '未命名附件'
   const preparing = attachment.status === 'preparing'
 
   return (
-    <li
-      className={cn('composer-attachment', preparing && 'is-preparing')}
-      data-testid="composer-attachment"
-    >
-      <button
-        type="button"
-        className="composer-attachment-preview"
-        onClick={() => onPreview(attachment)}
-        title={`预览 ${name}`}
-      >
+    <li className={cn('composer-attachment', preparing && 'is-preparing')} data-testid="composer-attachment">
+      <button type="button" className="composer-attachment-preview" onClick={() => onPreview(attachment)} title={`预览 ${name}`}>
         <span className="composer-attachment-thumb">
-          {attachment.previewUrl ? (
-            <img src={attachment.previewUrl} alt={`${name} 缩略图`} />
-          ) : (
-            <AttachmentIcon file={attachment.file} />
-          )}
+          {attachment.previewUrl ? <img src={attachment.previewUrl} alt={`${name} 缩略图`} /> : <AttachmentIcon file={attachment.file} />}
         </span>
         <span className="composer-attachment-copy">
           <span title={name}>{name}</span>
@@ -100,30 +45,13 @@ function AttachmentChip({
           </small>
         </span>
       </button>
-      {attachment.error && (
-        <span
-          className="composer-attachment-warning"
-          title={attachment.error}
-          aria-label={attachment.error}
-        >
+      {attachment.error ? (
+        <span className="composer-attachment-warning" title={attachment.error} aria-label={attachment.error}>
           <AlertCircle aria-hidden="true" />
         </span>
-      )}
-      {preparing && (
-        <Loader2
-          className="composer-spinner"
-          aria-label="正在生成预览"
-        />
-      )}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        className="composer-attachment-remove"
-        onClick={() => onRemove(attachment.id)}
-        disabled={disabled}
-        aria-label={`移除附件 ${name}`}
-      >
+      ) : null}
+      {preparing ? <Spinner className="composer-attachment-spinner" aria-label="正在生成预览" /> : null}
+      <Button type="button" variant="ghost" size="icon-sm" className="composer-attachment-remove" onClick={() => onRemove(attachment.id)} disabled={disabled} aria-label={`移除附件 ${name}`}>
         <X aria-hidden="true" />
       </Button>
     </li>
@@ -136,25 +64,10 @@ function AttachmentChip({
  * 文本和待发送附件由组件内部维护；真正的消息 API 由 `onSubmit` 交给父容器。
  * 发送成功后清空草稿和附件，失败时保留草稿并显示错误。
  */
-export function Composer({
-  agent,
-  providers,
-  settings,
-  disabled = false,
-  onSubmit,
-}: ComposerProps) {
-  const normalizedSettings = useMemo(
-    () => normalizeEditorSettings(settings),
-    [settings],
-  )
-  const accepted = useMemo(
-    () => acceptedMimeTypes(providers, agent),
-    [agent, providers],
-  )
-  const capability = useMemo(
-    () => attachmentCapabilityLabel(providers, agent),
-    [agent, providers],
-  )
+export function Composer({ agent, providers, settings, disabled = false, onSubmit }: ComposerProps) {
+  const normalizedSettings = useMemo(() => normalizeEditorSettings(settings), [settings])
+  const accepted = useMemo(() => acceptedMimeTypes(providers, agent), [agent, providers])
+  const capability = useMemo(() => attachmentCapabilityLabel(providers, agent), [agent, providers])
 
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -167,14 +80,7 @@ export function Composer({
   const composingRef = useRef(false)
   const submittingRef = useRef(false)
 
-  const {
-    attachments,
-    isPreparing,
-    addFiles,
-    removeAttachment,
-    clearAttachments,
-    validateForSubmit,
-  } = usePendingAttachments({
+  const { attachments, isPreparing, addFiles, removeAttachment, clearAttachments, validateForSubmit } = usePendingAttachments({
     agent,
     providers,
     disabled: disabled || sending,
@@ -183,9 +89,7 @@ export function Composer({
   const busy = disabled || sending
   const canAttach = !busy && accepted.length > 0
   const canSend = !busy && !isPreparing && text.trim().length > 0
-  const attachmentWarnings = attachments
-    .map((attachment) => attachment.error)
-    .filter((warning): warning is string => Boolean(warning))
+  const attachmentWarnings = attachments.map((attachment) => attachment.error).filter((warning): warning is string => Boolean(warning))
 
   useLayoutEffect(() => {
     const caret = caretRef.current
@@ -226,10 +130,7 @@ export function Composer({
       const target = event.currentTarget
       const start = target.selectionStart ?? text.length
       const end = target.selectionEnd ?? start
-      const insertion =
-        normalizedSettings.tabMode === 'tab'
-          ? '\t'
-          : ' '.repeat(normalizedSettings.spaceCount)
+      const insertion = normalizedSettings.tabMode === 'tab' ? '\t' : ' '.repeat(normalizedSettings.spaceCount)
       setText((current) => `${current.slice(0, start)}${insertion}${current.slice(end)}`)
       caretRef.current = start + insertion.length
       return
@@ -290,10 +191,7 @@ export function Composer({
       return
     }
 
-    const submission: ComposerSubmission = {
-      text,
-      attachments: [...attachments],
-    }
+    const submission: ComposerSubmission = { text, attachments: [...attachments] }
 
     submittingRef.current = true
     setSending(true)
@@ -304,34 +202,24 @@ export function Composer({
       clearAttachments()
       textareaRef.current?.focus()
     } catch (submitError) {
-      setError(errorMessage(submitError))
+      setError(errorMessage(submitError, '消息发送失败，请重试'))
     } finally {
       submittingRef.current = false
       setSending(false)
     }
   }
 
-  const placeholder = disabled
-    ? '当前 Agent 不可发送消息'
-    : sending
-      ? '正在发送…'
-      : '输入消息；可粘贴文本或媒体附件…'
+  const placeholder = disabled ? '当前 Agent 不可发送消息' : sending ? '正在发送…' : '输入消息；可粘贴文本或媒体附件…'
 
   return (
     <div className="composer-root" data-testid="composer" onPaste={handlePaste}>
-      {attachments.length > 0 && (
+      {attachments.length > 0 ? (
         <ul className="composer-attachments" aria-label="待发送附件">
           {attachments.map((attachment) => (
-            <AttachmentChip
-              key={attachment.id}
-              attachment={attachment}
-              disabled={busy}
-              onPreview={openAttachmentPreview}
-              onRemove={removeAttachment}
-            />
+            <AttachmentChip key={attachment.id} attachment={attachment} disabled={busy} onPreview={openAttachmentPreview} onRemove={removeAttachment} />
           ))}
         </ul>
-      )}
+      ) : null}
 
       <div className="composer-input-row">
         <textarea
@@ -357,67 +245,36 @@ export function Composer({
         />
 
         <div className="composer-actions">
-          <TooltipProvider delay={200}>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="composer-action"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={!canAttach}
-                    aria-label="添加附件"
-                    data-testid="composer-attach"
-                  />
-                }
-              >
-                <Paperclip aria-hidden="true" />
-              </TooltipTrigger>
-              <TooltipContent side="top">{capability}</TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-          <input
-            ref={fileInputRef}
-            className="composer-file-input"
-            type="file"
-            multiple
-            accept={accepted || undefined}
-            disabled={!canAttach}
-            onChange={handleFileChange}
-            tabIndex={-1}
-            data-testid="composer-file-input"
-          />
-          <Button
-            type="button"
+          <IconButton
+            label="添加附件"
+            tooltip={capability}
+            side="top"
             size="icon"
-            className="composer-action composer-send"
-            onClick={() => void submit()}
-            disabled={!canSend}
-            aria-label="发送消息"
-            data-testid="composer-send"
+            className="composer-action"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={!canAttach}
+            data-testid="composer-attach"
           >
-            {sending ? (
-              <Loader2 className="composer-spinner" aria-hidden="true" />
-            ) : (
-              <Send aria-hidden="true" />
-            )}
+            <Paperclip aria-hidden="true" />
+          </IconButton>
+          <input ref={fileInputRef} className="composer-file-input" type="file" multiple accept={accepted || undefined} disabled={!canAttach} onChange={handleFileChange} tabIndex={-1} data-testid="composer-file-input" />
+          <Button type="button" size="icon" className="composer-send" onClick={() => void submit()} disabled={!canSend} aria-label="发送消息" data-testid="composer-send">
+            {sending ? <Spinner aria-hidden="true" /> : <Send aria-hidden="true" />}
           </Button>
         </div>
       </div>
 
       <div className="composer-meta">
-        <span>{sendHint(normalizedSettings)}</span>
-        <span>{tabHint(normalizedSettings)}</span>
+        <span>{sendModeHint(normalizedSettings.sendMode)}</span>
+        <span>{tabModeHint(normalizedSettings.tabMode, normalizedSettings.spaceCount)}</span>
       </div>
 
-      {isPreparing && (
+      {isPreparing ? (
         <p className="composer-status" role="status" data-testid="composer-preparing">
-          <Loader2 className="composer-spinner" aria-hidden="true" />
+          <Spinner aria-hidden="true" />
           正在生成图片 WebP 预览，完成后即可发送…
         </p>
-      )}
+      ) : null}
 
       {attachmentWarnings.map((warning, index) => (
         <p className="composer-warning" role="status" key={`${index}-${warning}`}>
@@ -426,12 +283,12 @@ export function Composer({
         </p>
       ))}
 
-      {error && (
+      {error ? (
         <p className="composer-error" role="alert" data-testid="composer-error">
           <AlertCircle aria-hidden="true" />
           {error}
         </p>
-      )}
+      ) : null}
 
       <MediaPreviewDialog preview={preview} onClose={() => setPreview(null)} />
     </div>

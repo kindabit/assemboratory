@@ -16,7 +16,7 @@ import {
   createInitialConversationState,
 } from './index'
 import type { ConversationState } from './types'
-import { message, messages, snapshot } from '../store/__tests__/support'
+import { message, messages, snapshot } from '@/test/fakes'
 
 function bootedState(values: Partial<Parameters<typeof snapshot>[0]> = {}): ConversationState {
   const state = createInitialConversationState('agent')

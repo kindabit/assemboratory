@@ -385,7 +385,7 @@ export class ContractError extends Error {
  * 首字母大写的键会被保留：externally-tagged 枚举的变体名（`NewInbox`）以及
  * provider `endpoints` 的 Format 键（`OpenAIChatCompletions`）都依赖原样键名。
  */
-export function toCamelKey(key: string): string {
+function toCamelKey(key: string): string {
   if (key.length === 0 || /^[A-Z]/.test(key)) {
     return key
   }

@@ -3,6 +3,7 @@ import type {
   AgentSnapshot,
   Message,
 } from '@/types/contract'
+import { errorMessage } from '@/lib/errors'
 import type { SseConnection, SseHandlers } from '@/lib/sse'
 
 import {
@@ -45,7 +46,6 @@ export interface ConversationStoreDependencies extends ConversationApi {
   idleDisposeMs?: number
   /** 第 n 次重连的等待时间；默认 500ms 指数退避，上限 5s。 */
   reconnectDelayMs?: (attempt: number) => number
-  initiallyFollowOutput?: boolean
 }
 
 type Phase = 'idle' | 'initializing' | 'live' | 'reconnecting' | 'closed'
@@ -53,13 +53,7 @@ type Phase = 'idle' | 'initializing' | 'live' | 'reconnecting' | 'closed'
 let conversationSequence = 0
 
 function describeError(error: unknown): string {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message
-  }
-  if (typeof error === 'string' && error.length > 0) {
-    return error
-  }
-  return 'Agent 事件流连接失败'
+  return errorMessage(error, 'Agent 事件流连接失败')
 }
 
 /**
@@ -115,11 +109,6 @@ export class ConversationStore {
       dependencies.reconnectDelayMs ?? reconnectDelay
     this.frameKey = `conversation:${agentId}:${conversationSequence}`
     this.state = createInitialConversationState(agentId)
-    if (dependencies.initiallyFollowOutput === false) {
-      this.state = updateConversationState(this.state, {
-        followOutput: false,
-      })
-    }
 
     this.ready = new Promise<void>((resolve) => {
       this.resolveReady = resolve
@@ -136,17 +125,6 @@ export class ConversationStore {
 
   /** 稳定、不可变的当前快照。 */
   readonly getSnapshot = (): ConversationState => this.state
-
-  /** 服务端渲染快照与客户端一致；该 store 不使用 DOM。 */
-  readonly getServerSnapshot = (): ConversationState => this.state
-
-  get isClosed(): boolean {
-    return this.closed
-  }
-
-  get referenceCount(): number {
-    return this.references
-  }
 
   /** 显式启动；和 `retain()` 二选一即可。重复调用无副作用。 */
   start(): void {
@@ -210,32 +188,6 @@ export class ConversationStore {
         tps: null,
       })
     }
-  }
-
-  /** `close()` 的别名，便于与工作区/调度器生命周期命名保持一致。 */
-  dispose(): void {
-    this.close()
-  }
-
-  /** 主动重新订阅并重新请求快照；用于 UI 的“立即重试”。 */
-  reconnect(): void {
-    if (this.closed) {
-      this.start()
-      return
-    }
-    this.generation += 1
-    this.connection?.close()
-    this.connection = null
-    this.bootstrapEvents = []
-    this.bufferedEvents = []
-    this.throughput.reset()
-    this.phase = 'reconnecting'
-    this.patch({
-      connection: 'reconnecting',
-      connectionError: null,
-      tps: null,
-    })
-    this.openConnection()
   }
 
   /**

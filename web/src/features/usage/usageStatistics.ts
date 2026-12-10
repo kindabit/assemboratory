@@ -1,8 +1,4 @@
-import type {
-  UsageStatisticsQuery,
-  UsageStatisticsRecord,
-  UsageStatisticsSummary,
-} from '@/types/contract'
+import type { UsageStatisticsQuery, UsageStatisticsSummary } from '@/types/contract'
 
 export const USAGE_PAGE_SIZE = 50
 export const DAY_MILLISECONDS = 24 * 60 * 60 * 1_000
@@ -18,12 +14,6 @@ export const USAGE_RANGE_OPTIONS: ReadonlyArray<{
   { value: '30d', label: '近 30 天', description: '最近三十天' },
   { value: 'all', label: '全部', description: '全部历史记录' },
 ]
-
-export function usageRangeLabel(range: UsageRange): string {
-  return (
-    USAGE_RANGE_OPTIONS.find((option) => option.value === range)?.label ?? '全部'
-  )
-}
 
 /** 返回包含起始时间的下界；`all` 不限制起始时间。 */
 export function usageRangeStart(
@@ -158,8 +148,4 @@ export function usageSummaryCards(
       value: summary.outputTokens.toLocaleString('zh-CN'),
     },
   ]
-}
-
-export function isUsageEmpty(rows: readonly UsageStatisticsRecord[]): boolean {
-  return rows.length === 0
 }

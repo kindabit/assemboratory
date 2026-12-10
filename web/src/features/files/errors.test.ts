@@ -1,22 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  errorMessage,
-  formatReadError,
-  formatWriteError,
-  isHashConflict,
-  isInvalidUtf8,
-} from './errors'
-
-describe('errorMessage', () => {
-  it('reads Error, string and object messages', () => {
-    expect(errorMessage(new Error('boom'))).toBe('boom')
-    expect(errorMessage('plain')).toBe('plain')
-    expect(errorMessage({ message: 'object message' })).toBe('object message')
-    expect(errorMessage({})).toBe('未知错误')
-    expect(errorMessage(null)).toBe('未知错误')
-  })
-})
+import { formatReadError, formatWriteError, isHashConflict, isInvalidUtf8 } from './errors'
 
 describe('file error formatting', () => {
   it('detects the backend hash conflict message', () => {

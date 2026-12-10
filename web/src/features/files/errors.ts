@@ -5,29 +5,7 @@
  * 让用户看到的提示与“保留编辑内容、重新读取”的操作语义一致。
  */
 
-export function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message
-  }
-  if (typeof error === 'string' && error.trim().length > 0) {
-    return error
-  }
-  if (error !== null && typeof error === 'object') {
-    const message = (error as { message?: unknown }).message
-    if (typeof message === 'string' && message.trim().length > 0) {
-      return message
-    }
-    try {
-      const text = JSON.stringify(error)
-      if (text !== undefined && text !== '{}') {
-        return text
-      }
-    } catch {
-      // 忽略不可序列化的错误对象。
-    }
-  }
-  return '未知错误'
-}
+import { errorMessage } from '@/lib/errors'
 
 /** 保存时服务端检测到文件在读取后又被外部修改。 */
 export function isHashConflict(error: unknown): boolean {

@@ -1,6 +1,6 @@
 # conversation/composer
 
-受控消息编辑器，迁移旧 `web/src/components/agent_panel.rs` 中的输入框行为。
+受控消息编辑器。文本和待发送附件由组件内部维护，真正的消息 API 由 `onSubmit` 交给父容器。
 
 ## Props
 
@@ -25,7 +25,9 @@ interface EditorSettings {
 }
 ```
 
-`Agent` / `Provider` 来自 `@/types/contract`（camelCase DTO）；`EditorSettings`、`normalizeEditorSettings`、`editorSendIntent` 和 IME 判定直接复用 `@/features/settings`。`types.ts` 仅做 re-export，方便调用方继续从 composer 导入类型。
+`Agent` / `Provider` 来自 `@/types/contract`；`EditorSettings`、`normalizeEditorSettings`、
+`editorSendIntent`、`sendModeHint`、`tabModeHint` 和 IME 判定直接来自 `@/features/settings`；
+附件相关来自 `@/features/media`。
 
 ## 行为
 
@@ -43,7 +45,7 @@ interface EditorSettings {
 
 ## 样式
 
-`composer.css` 使用 shadcn CSS 变量（`--border`、`--card`、`--primary`、`--ring` 等），窄屏（`max-width: 560px`）下附件与提示自动换行。
+`composer.css` 只使用设计令牌。
 
 ## 测试
 

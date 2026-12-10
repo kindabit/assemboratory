@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { validateAttachment, shouldGeneratePreview } from './modality'
+
+import { errorMessage } from '@/lib/errors'
+import type { Agent, Provider } from '@/types/contract'
+import { shouldGeneratePreview, validateAttachment } from './modality'
 import { createBlobUrl, revokeBlobUrl } from './objectUrl'
 import { generateWebPPreview } from './preview'
-import type { Agent, PendingAttachment, Provider } from './types'
+import type { PendingAttachment } from './types'
 
 let attachmentSequence = 0
 
 function nextAttachmentId(file: File): string {
   attachmentSequence += 1
   return `${file.name}-${file.lastModified}-${attachmentSequence}`
-}
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === 'string' && error) return error
-  return '未知错误'
 }
 
 export interface AddFilesResult {
@@ -45,11 +42,7 @@ export interface PendingAttachmentsController {
  * 该 hook 不依赖任何消息 API，父容器负责真正的上传。组件卸载、移除附件或发送
  * 成功后都会 revoke 预览 Object URL。
  */
-export function usePendingAttachments({
-  agent,
-  providers,
-  disabled = false,
-}: UsePendingAttachmentsOptions): PendingAttachmentsController {
+export function usePendingAttachments({ agent, providers, disabled = false }: UsePendingAttachmentsOptions): PendingAttachmentsController {
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const attachmentsRef = useRef<PendingAttachment[]>([])
   const mountedRef = useRef(true)
@@ -77,8 +70,7 @@ export function usePendingAttachments({
         return result
       }
 
-      const current = attachmentsRef.current
-      const next = [...current]
+      const next = [...attachmentsRef.current]
       const previewJobs: PendingAttachment[] = []
 
       for (const file of Array.from(input)) {
@@ -105,34 +97,19 @@ export function usePendingAttachments({
       if (result.added > 0) commit(next)
 
       for (const attachment of previewJobs) {
-        void generateWebPPreview(attachment.file)
-          .then(({ blob }) => {
-            if (!mountedRef.current) return
-            const latest = attachmentsRef.current
-            const index = latest.findIndex((item) => item.id === attachment.id)
-            if (index < 0) return
-            const updated = [...latest]
-            updated[index] = {
-              ...updated[index],
-              preview: blob,
-              status: 'ready',
-              error: undefined,
-            }
-            commit(updated)
-          })
-          .catch((error: unknown) => {
-            if (!mountedRef.current) return
-            const latest = attachmentsRef.current
-            const index = latest.findIndex((item) => item.id === attachment.id)
-            if (index < 0) return
-            const updated = [...latest]
-            updated[index] = {
-              ...updated[index],
-              status: 'ready',
-              error: `无法生成 WebP 预览，将只上传原文件：${toErrorMessage(error)}`,
-            }
-            commit(updated)
-          })
+        const update = (patch: Partial<PendingAttachment>) => {
+          if (!mountedRef.current) return
+          const latest = attachmentsRef.current
+          const index = latest.findIndex((item) => item.id === attachment.id)
+          if (index < 0) return
+          const updated = [...latest]
+          updated[index] = { ...updated[index], ...patch }
+          commit(updated)
+        }
+        void generateWebPPreview(attachment.file).then(
+          ({ blob }) => update({ preview: blob, status: 'ready', error: undefined }),
+          (error: unknown) => update({ status: 'ready', error: `无法生成 WebP 预览，将只上传原文件：${errorMessage(error)}` }),
+        )
       }
 
       return result

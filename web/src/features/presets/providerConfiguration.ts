@@ -46,7 +46,7 @@ export interface ProviderConfiguration {
   cacheHeartbeatMinimalContext: number
 }
 
-export type ProviderConfigurationField =
+type ProviderConfigurationField =
   | 'providerId'
   | 'modelId'
   | 'format'
@@ -65,18 +65,18 @@ export type ProviderConfigurationErrors = Partial<
   Record<ProviderConfigurationField, string>
 >
 
-export type ProviderConfigurationParseResult =
+type ProviderConfigurationParseResult =
   | { ok: true; value: ProviderConfiguration; errors: Record<string, never> }
   | { ok: false; errors: ProviderConfigurationErrors }
 
-export const DEFAULT_NETWORK_PARAMETER: NetworkParameter = {
+const DEFAULT_NETWORK_PARAMETER: NetworkParameter = {
   connectionTimeout: 30_000,
   streamingFirstTokenTimeout: 180_000,
   streamingSseTimeout: 30_000,
   nonStreamingResponseTimeout: 120_000,
 }
 
-export const DEFAULT_PROVIDER_CONFIGURATION_DRAFT: ProviderConfigurationDraft = {
+const DEFAULT_PROVIDER_CONFIGURATION_DRAFT: ProviderConfigurationDraft = {
   providerId: '',
   modelId: '',
   format: 'OpenAIChatCompletions',
@@ -98,7 +98,7 @@ export const DEFAULT_PROVIDER_CONFIGURATION_DRAFT: ProviderConfigurationDraft = 
   cacheHeartbeatMinimalContext: '0',
 }
 
-export const PRESET_LABELS: Record<Preset, string> = {
+const PRESET_LABELS: Record<Preset, string> = {
   Off: '关闭推理',
   Low: '低',
   Medium: '中',
@@ -106,7 +106,7 @@ export const PRESET_LABELS: Record<Preset, string> = {
   Max: '最高',
 }
 
-export const FORMAT_LABELS: Record<Format, string> = {
+const FORMAT_LABELS: Record<Format, string> = {
   OpenAIChatCompletions: 'OpenAI Chat Completions',
 }
 
@@ -211,6 +211,29 @@ export function applyProviderSelection(
     format: pickFormat(model, draft.format),
     preset: pickPreset(model, draft.preset),
   }
+}
+
+/**
+ * Provider 元数据到达后补齐空白的 Provider / 模型选择，
+ * 避免出现“有 Provider 但无法提交”的空模型。草稿已经完整时原样返回。
+ */
+export function completeProviderConfigurationDraft(
+  draft: ProviderConfigurationDraft,
+  providers: readonly Provider[],
+): ProviderConfigurationDraft {
+  if (providers.length === 0) {
+    return draft
+  }
+  if (draft.providerId === '') {
+    return applyProviderSelection(draft, providers, providers[0].id)
+  }
+  if (draft.modelId === '') {
+    const provider = findProvider(providers, draft.providerId)
+    if (provider !== undefined && provider.models.length > 0) {
+      return applyProviderSelection(draft, providers, draft.providerId)
+    }
+  }
+  return draft
 }
 
 /** 切换模型时保留仍然合法的格式与推理强度，否则回落到模型支持的第一项。 */

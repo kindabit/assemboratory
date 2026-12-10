@@ -1,6 +1,2 @@
-export {
-  AgentTreeStore,
-  sharedAgentTreeStore,
-} from './agentTreeStore'
-export type { AgentTreeSnapshot } from './agentTreeStore'
-export { useAgentCollapsed, useAgentTreeSnapshot } from './hooks'
+export { sharedAgentTreeStore } from './agentTreeStore'
+export { useAgentCollapsed } from './hooks'

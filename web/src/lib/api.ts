@@ -8,7 +8,6 @@
  */
 
 import {
-  fromWire,
   parseAgent,
   parseAgentPreset,
   parseAgentSnapshot,
@@ -542,6 +541,3 @@ export function blobUrl(mediaId: string, preview = false): string {
   const endpoint = preview ? 'get-preview' : 'get-media'
   return apiUrl(`/blob/${endpoint}/${encodeURIComponent(mediaId)}`)
 }
-
-// 保持 `fromWire` 在公开契约中的可用性（供调用方处理自定义响应）。
-export { fromWire }

@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import type { Agent } from '@/types/contract'
+import type { ActorState, Agent } from '@/types/contract'
 
-import {
-  buildAgentTreeRows,
-  collectDescendantIds,
-  hasChildAgents,
-  wouldCreateAgentCycle,
-} from './agentTree'
+import { availableAgentCommands, buildAgentTreeRows, hasChildAgents } from './agentTree'
 
 function agent(
   id: string,
@@ -107,28 +102,21 @@ describe('buildAgentTreeRows', () => {
 })
 
 describe('Agent 关系辅助函数', () => {
-  const agents = [
-    agent('root'),
-    agent('child', 'root'),
-    agent('grandchild', 'child'),
-    agent('other'),
-  ]
+  const agents = [agent('root'), agent('child', 'root')]
 
-  it('识别直接子级与所有后代', () => {
+  it('识别直接子级', () => {
     expect(hasChildAgents(agents, 'root')).toBe(true)
-    expect(hasChildAgents(agents, 'grandchild')).toBe(false)
-    expect([...collectDescendantIds(agents, 'root')].sort()).toEqual([
-      'child',
-      'grandchild',
-    ])
+    expect(hasChildAgents(agents, 'child')).toBe(false)
   })
 
-  it('阻止把父级改为自身或后代', () => {
-    expect(wouldCreateAgentCycle(agents, 'root', 'root')).toBe(true)
-    expect(wouldCreateAgentCycle(agents, 'root', 'grandchild')).toBe(
-      true,
-    )
-    expect(wouldCreateAgentCycle(agents, 'root', null)).toBe(false)
-    expect(wouldCreateAgentCycle(agents, 'other', 'root')).toBe(false)
+  it('只提供当前状态下可用的命令', () => {
+    const commands = (actorState: string, actorRunning: boolean) =>
+      availableAgentCommands({ actorState: actorState as ActorState, actorRunning }).map((option) => option.command)
+
+    expect(commands('NoActor', false)).toEqual([])
+    expect(commands('Running', true)).toEqual(['Pause', 'Stop'])
+    expect(commands('Paused', true)).toEqual(['Resume', 'Stop'])
+    expect(commands('Stopped', false)).toEqual(['Resume'])
+    expect(commands('Pausing', true)).toEqual(['Stop'])
   })
 })

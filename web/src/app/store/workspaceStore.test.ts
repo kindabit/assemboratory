@@ -17,7 +17,7 @@ import {
   message,
   ManualFrameDriver,
   snapshot,
-} from '@/features/conversation/store/__tests__/support'
+} from '@/test/fakes'
 import { FrameScheduler } from '@/features/conversation/store/frameScheduler'
 
 import { WorkspaceStore } from './workspaceStore'
@@ -178,7 +178,7 @@ describe('WorkspaceStore 初始化', () => {
 
     workspace.release()
     timer.advance(250)
-    expect(workspace.isDisposed).toBe(true)
+    expect(workspace.getSnapshot().serverConnection).toBe('offline')
   })
 })
 
@@ -214,7 +214,7 @@ describe('WorkspaceStore Agent 事件', () => {
     ])
     expect(workspace.getSnapshot().openAgentIds).toEqual([])
     expect(workspace.getConversation('a')).toBeUndefined()
-    expect(conversation?.isClosed).toBe(true)
+    expect(conversation?.getSnapshot().connection).toBe('offline')
   })
 
   it('openAgent/closeAgent 管理引用计数并复用会话 store', () => {

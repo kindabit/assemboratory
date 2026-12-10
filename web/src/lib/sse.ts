@@ -41,8 +41,6 @@ export interface SseConnectionOptions {
   fetchImpl?: typeof fetch
   /** 便于测试的上限覆盖；默认 {@link MAX_SSE_EVENT_BYTES}。 */
   maxEventBytes?: number
-  /** 外部取消信号；触发时等价于调用 `close()`。 */
-  signal?: AbortSignal
 }
 
 interface SseDecoderOptions {
@@ -278,16 +276,6 @@ function createConnection<T>(
     controller.abort()
   }
 
-  const externalSignal = options.signal
-  const onExternalAbort = (): void => close()
-  if (externalSignal !== undefined) {
-    if (externalSignal.aborted) {
-      close()
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
-    }
-  }
-
   const done = (async () => {
     const fetchImpl = options.fetchImpl ?? fetch
     try {
@@ -340,10 +328,6 @@ function createConnection<T>(
       const apiError = describeError(error)
       failReady(apiError)
       handlers.onError?.(apiError.message)
-    } finally {
-      if (externalSignal !== undefined) {
-        externalSignal.removeEventListener('abort', onExternalAbort)
-      }
     }
 
     function dispatchFrame(frame: SseFrame): void {
@@ -393,28 +377,3 @@ export function connectServerEvents(
   )
 }
 
-/**
- * 把任意 `ReadableStream<Uint8Array>` 解码为 SSE 帧。
- * 主要供测试或自定义传输层使用。
- */
-export async function* decodeSseFrames(
-  stream: ReadableStream<Uint8Array>,
-  options: SseDecoderOptions = {},
-): AsyncGenerator<SseFrame, void, void> {
-  const reader = stream.getReader()
-  const decoder = new SseDecoder(options)
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
-      }
-      if (value !== undefined) {
-        yield* decoder.push(value)
-      }
-    }
-    yield* decoder.finish()
-  } finally {
-    reader.releaseLock()
-  }
-}

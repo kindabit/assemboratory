@@ -36,10 +36,3 @@ export function isListingEmpty(listing: DirectoryListing | null): boolean {
 export function getEmptyListingMessage(listing: DirectoryListing): string {
   return listing.currentPath === null ? '没有可用的磁盘。' : '此目录为空。'
 }
-
-/** 把任意抛出值转成可展示的错误文本。 */
-export function formatDirectoryError(cause: unknown): string {
-  if (cause instanceof Error && cause.message.trim() !== '') return cause.message
-  if (typeof cause === 'string' && cause.trim() !== '') return cause
-  return '读取目录失败，请重试。'
-}

@@ -7,7 +7,7 @@ import {
   normalizeMessages,
 } from './messages'
 import { HISTORY_PAGE_SIZE } from './types'
-import { message, messages } from '../store/__tests__/support'
+import { message, messages } from '@/test/fakes'
 
 describe('消息去重与快照合并', () => {
   it('按 ID 去重并升序排列，已有序时保留原引用', () => {

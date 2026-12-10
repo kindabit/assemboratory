@@ -1,55 +1,16 @@
-import '@/styles/files.css'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, ArrowUp, FileText, RefreshCw, Save } from 'lucide-react'
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
-import {
-  AlertCircle,
-  ArrowUp,
-  FileText,
-  Loader2,
-  RefreshCw,
-  Save,
-} from 'lucide-react'
-
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { ScrollArea } from '@/components/ui/scroll-area'
+import { Badge, Button, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, ScrollArea, Spinner } from '@/components/ui'
 import { listDirectory, readServerFile, writeServerFile } from '@/lib/api'
-import { cn } from '@/lib/utils'
-import type { Agent, DirectoryListing } from '@/types/contract'
-import {
-  ConfirmDiscardDialog,
-  type DiscardIntent,
-} from './components/ConfirmDiscardDialog'
+import { useAsyncResource } from '@/lib/useAsyncResource'
+import type { Agent } from '@/types/contract'
 import { DirectoryTree } from './components/DirectoryTree'
-import {
-  MonacoEditor,
-  type MonacoEditorHandle,
-  type MonacoFile,
-} from './components/MonacoEditor'
-import {
-  errorMessage,
-  formatReadError,
-  formatWriteError,
-} from './errors'
+import { MonacoEditor, type MonacoEditorHandle, type MonacoFile } from './components/MonacoEditor'
+import { formatReadError, formatWriteError } from './errors'
 import { detectLanguage } from './language'
-import {
-  directoryLabel,
-  fileNameFromPath,
-  isContentDirty,
-} from './paths'
+import { directoryLabel, fileNameFromPath, isContentDirty } from './paths'
+import './files.css'
 
 export interface FileBrowserDialogProps {
   agent: Agent
@@ -64,6 +25,9 @@ interface OpenFile {
   language: string
   revision: number
 }
+
+/** 有未保存修改时，下一步操作需要先得到用户确认。 */
+type DiscardIntent = { kind: 'close' } | { kind: 'open'; path: string } | { kind: 'reload'; path: string }
 
 /**
  * 可嵌入全局 Dialog 的服务器文件浏览器。
@@ -100,11 +64,8 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
 
   // 目录树根
   const [requestedPath, setRequestedPath] = useState<string | null>(agent.cwd)
-  const [listing, setListing] = useState<DirectoryListing | null>(null)
-  const [treeLoading, setTreeLoading] = useState(true)
-  const [treeError, setTreeError] = useState<string | null>(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const treeRequestRef = useRef(0)
+  const { data: listing, loading: treeLoading, error: treeError, reload: reloadDirectory } = useAsyncResource(() => listDirectory(requestedPath), String(requestedPath))
 
   // 当前文件
   const [file, setFile] = useState<OpenFile | null>(null)
@@ -131,56 +92,13 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
     setDirtyState(next)
   }, [])
 
-  const loadDirectory = useCallback(
-    async (path: string | null): Promise<boolean> => {
-      const request = treeRequestRef.current + 1
-      treeRequestRef.current = request
-      setRequestedPath(path)
-      setTreeLoading(true)
-      setTreeError(null)
-      try {
-        const result = await listDirectory(path)
-        if (
-          !mountedRef.current ||
-          treeRequestRef.current !== request
-        ) {
-          return false
-        }
-        setListing(result)
-        setRequestedPath(result.currentPath)
-        return true
-      } catch (loadError) {
-        if (
-          mountedRef.current &&
-          treeRequestRef.current === request
-        ) {
-          setTreeError(errorMessage(loadError))
-        }
-        return false
-      } finally {
-        if (
-          mountedRef.current &&
-          treeRequestRef.current === request
-        ) {
-          setTreeLoading(false)
-        }
-      }
-    },
-    [],
-  )
-
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
-      treeRequestRef.current += 1
       fileRequestRef.current += 1
     }
   }, [])
-
-  useEffect(() => {
-    void loadDirectory(agent.cwd)
-  }, [agent.cwd, loadDirectory])
 
   const loadFile = useCallback(async (path: string) => {
     if (path.length === 0) {
@@ -409,17 +327,15 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
     if (listing === null || !listing.canGoUp || treeLoading) {
       return
     }
-    void loadDirectory(listing.parentPath)
+    setRequestedPath(listing.parentPath)
   }
 
-  const refreshDirectory = async () => {
+  const refreshDirectory = () => {
     if (treeLoading) {
       return
     }
-    const refreshed = await loadDirectory(requestedPath)
-    if (refreshed) {
-      setRefreshVersion((value) => value + 1)
-    }
+    reloadDirectory()
+    setRefreshVersion((value) => value + 1)
   }
 
   const editorFile = useMemo<MonacoFile | null>(
@@ -499,15 +415,8 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
                   <ArrowUp />
                   上级
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  title="刷新当前目录"
-                  aria-label="刷新当前目录"
-                  disabled={treeLoading}
-                  onClick={() => void refreshDirectory()}
-                >
-                  <RefreshCw className={cn(treeLoading && 'files-spin')} />
+                <Button variant="ghost" size="icon-sm" title="刷新当前目录" aria-label="刷新当前目录" disabled={treeLoading} onClick={refreshDirectory}>
+                  <RefreshCw className={treeLoading ? 'animate-spin' : undefined} />
                 </Button>
               </div>
 
@@ -518,7 +427,7 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void loadDirectory(requestedPath)}
+                    onClick={reloadDirectory}
                   >
                     重试
                   </Button>
@@ -574,11 +483,7 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
                     fileLoading
                   }
                 >
-                  {saving ? (
-                    <Loader2 className="files-spin" aria-hidden="true" />
-                  ) : (
-                    <Save aria-hidden="true" />
-                  )}
+                  {saving ? <Spinner /> : <Save aria-hidden="true" />}
                   {saving ? '保存中…' : '保存'}
                 </Button>
               </header>
@@ -610,7 +515,7 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
                 />
                 {fileLoading ? (
                   <div className="files-editor-overlay" aria-live="polite">
-                    <Loader2 className="files-spinner" aria-hidden="true" />
+                    <Spinner />
                     <span>正在读取文件…</span>
                   </div>
                 ) : null}
@@ -635,10 +540,18 @@ function FileBrowserSession({ agent, onClosed }: FileBrowserSessionProps) {
         </DialogContent>
       </Dialog>
 
-      <ConfirmDiscardDialog
-        intent={pendingIntent}
-        actionLabel={discardActionLabel}
-        onCancel={() => setPendingIntent(null)}
+      <ConfirmDialog
+        open={pendingIntent !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingIntent(null)
+          }
+        }}
+        title="放弃未保存的修改？"
+        description={'当前文件有未保存的修改。' + discardActionLabel + '将丢弃这些修改，是否继续？'}
+        cancelLabel="继续编辑"
+        confirmLabel="放弃修改"
+        tone="destructive"
         onConfirm={confirmDiscard}
       />
     </>

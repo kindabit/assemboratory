@@ -87,10 +87,6 @@ export class FrameScheduler implements FrameDriver {
     return this.intervalMs
   }
 
-  get pendingJobCount(): number {
-    return this.jobs.size
-  }
-
   /** 注册/替换某个 Agent 的帧回调。 */
   schedule(key: string, callback: () => void): void {
     this.jobs.set(key, callback)
@@ -100,15 +96,6 @@ export class FrameScheduler implements FrameDriver {
   /** 取消某个 Agent 尚未执行的帧回调。 */
   unschedule(key: string): void {
     this.jobs.delete(key)
-  }
-
-  /** 测试/销毁用：取消回调与已排队的帧。 */
-  dispose(): void {
-    this.jobs.clear()
-    if (this.frameHandle !== null) {
-      this.driver.cancelFrame(this.frameHandle)
-      this.frameHandle = null
-    }
   }
 
   private request(): void {

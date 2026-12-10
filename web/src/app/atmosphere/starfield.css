@@ -1,0 +1,49 @@
+/* 星光点阵：静态光点 + 少量缓慢呼吸的光点。 */
+
+.starfield {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+
+.starfield__dust {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  border-radius: 50%;
+}
+
+.starfield__twinkle {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  margin: -1px 0 0 -1px;
+  border-radius: 50%;
+  background: var(--star-bright);
+  box-shadow: 0 0 10px 2px rgb(169 200 255 / 0.45);
+  opacity: 0.12;
+  animation: starfield-twinkle 9s ease-in-out infinite;
+}
+
+@keyframes starfield-twinkle {
+  0%,
+  100% {
+    opacity: 0.1;
+  }
+
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .starfield__twinkle {
+    animation: none;
+    opacity: 0.45;
+  }
+}
