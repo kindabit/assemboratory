@@ -163,7 +163,7 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
             "/blob/get-preview/{media_id}",
             get(blob::get_preview::get_preview),
         )
-        // `npm run build` 后由同一入口托管 React 前端；未构建时只影响静态文件，不影响 API。
+        // `pnpm run build` 后由同一入口托管 React 前端；未构建时只影响静态文件，不影响 API。
         .fallback_service(ServeDir::new("web/dist"))
         .layer(middleware::from_fn(common::request_id_middleware))
         .layer(middleware::from_fn(spa_history_fallback))

@@ -9,8 +9,8 @@ React + TypeScript + Vite 的多 Agent 工作台。后端业务 HTTP/SSE 契约�
 cargo run
 
 # web 目录
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 Vite 使用 `127.0.0.1:5173`，base 为 `/`，开发时 `/api` 代理到 `127.0.0.1:4000` 并去掉前缀。访问 `http://127.0.0.1:5173/`，会按设备跳到 `/desktop` 或 `/mobile`。
@@ -19,7 +19,7 @@ Vite 使用 `127.0.0.1:5173`，base 为 `/`，开发时 `/api` 代理到 `127.0.
 
 ```powershell
 # web 目录
-npm run build
+pnpm run build
 
 # 项目根目录
 cargo run
@@ -113,10 +113,10 @@ src/
 ## 检查
 
 ```powershell
-npm run typecheck
-npm test
-npm run lint
-npm run build
+pnpm run typecheck
+pnpm test
+pnpm run lint
+pnpm run build
 ```
 
 生产环境请求直接使用原始 API 路径；开发环境使用 `/api`。所有 mutation 必须带 `X-Request-Id`，SSE 使用 POST fetch + ReadableStream，不能改成 EventSource。

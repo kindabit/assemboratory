@@ -86,4 +86,4 @@ await configAgent(agent.id, { ...parsed.value, key, autoMode })
 - `cacheHeartbeat.ts`：绝对截止时间/剩余小时数换算，以及“未修改输入时保留原截止时间”的保存逻辑。
 - 测试：`providerConfiguration.test.ts` 与 `cacheHeartbeat.test.ts` 覆盖默认值、联动、校验边界和缓存保活纯函数；`PresetDialogs.test.tsx` 覆盖列表与表单交互。
 
-运行：`npm test -- src/features/presets`
+运行：`pnpm test src/features/presets`

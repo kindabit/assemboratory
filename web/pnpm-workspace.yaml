@@ -1,0 +1,6 @@
+minimumReleaseAgeExclude:
+  - '@codemirror/view@6.44.3'
+overrides:
+  '@codemirror/view': ^6.44.3
+  dompurify: ^3.5.1
+  katex: ^0.19.1

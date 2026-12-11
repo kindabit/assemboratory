@@ -51,8 +51,8 @@ interface EditorSettings {
 
 ```bash
 cd web
-npx vitest run src/features/media src/features/conversation/composer
-npm run typecheck
+pnpm exec vitest run src/features/media src/features/conversation/composer
+pnpm run typecheck
 ```
 
 测试覆盖纯函数（模态校验、预览重试计划、字节格式化、MediaList 渲染）与关键交互（发送快捷键、Enter 模式、Tab 缩进、IME、成功清空、失败保留、附件类型校验、预览生成中禁用发送）。

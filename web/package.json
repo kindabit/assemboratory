@@ -2,6 +2,7 @@
   "name": "assemboratory-web",
   "private": true,
   "version": "0.0.0",
+  "packageManager": "pnpm@11.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -51,9 +52,5 @@
     "typescript": "~7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
-  },
-  "overrides": {
-    "dompurify": "^3.5.1",
-    "katex": "^0.19.1"
   }
 }

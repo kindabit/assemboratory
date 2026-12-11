@@ -158,7 +158,7 @@ function AgentPane({ agentId }: { agentId: string }) {
 ## 测试
 
 ```powershell
-npx vitest run src/features/conversation/model `
+pnpm exec vitest run src/features/conversation/model `
   src/features/conversation/store `
   src/features/agents/model `
   src/app/store

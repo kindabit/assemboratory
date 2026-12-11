@@ -18,8 +18,8 @@ Assemboratory 的 React 多 Agent 工作台。后端业务 HTTP/SSE 契约与前
 cargo run
 
 # web 目录
-npm install
-npm run dev
+pnpm install
+pnpm run dev
 ```
 
 访问 <http://127.0.0.1:5173/>，会按设备跳到 `/desktop` 或 `/mobile`。开发服务器把 `/api` 代理到 `127.0.0.1:4000` 并去掉前缀。
@@ -28,7 +28,7 @@ npm run dev
 
 ```powershell
 # web 目录
-npm run build
+pnpm run build
 
 # 项目根目录
 cargo run
@@ -39,10 +39,10 @@ cargo run
 ## 检查
 
 ```powershell
-npm run typecheck
-npm test
-npm run lint
-npm run build
+pnpm run typecheck
+pnpm test
+pnpm run lint
+pnpm run build
 ```
 
 ## 界面
@@ -73,7 +73,7 @@ Agent 的全部操作集中在侧栏列表项的菜单里（分屏、运行控�
 
 界面按手机重构：单栏、触控尺寸的按钮与底部面板、全屏按钮、CodeMirror 编辑器。背景是静态的深海星光，没有光柱和明暗动画。输入法弹出时页面跟随可见视口收缩，底部操作区始终贴着输入法上沿。
 
-要在真机上通过开发服务器访问，需要把 Vite 的监听地址改成局域网地址（`npm run dev -- --host`）。
+要在真机上通过开发服务器访问，需要把 Vite 的监听地址改成局域网地址（`pnpm dev --host`）。
 
 ## 状态设计
 
