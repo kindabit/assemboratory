@@ -1,0 +1,103 @@
+/* Agent 配置与缓存保活页面。字段、输入框与勾选行的样式在 `styles/forms.css`。 */
+
+.m-info-card {
+  display: grid;
+  gap: 0.3125rem;
+  margin-bottom: 1.25rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.m-info-card code {
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.m-form-section {
+  margin: 0 0 1.5rem;
+  padding: 0;
+  border: 0;
+}
+
+.m-form-section > h2 {
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.m-form-section > .m-field:last-of-type {
+  margin-bottom: 0.5rem;
+}
+
+.m-form-section__hint {
+  margin: 0 0 1rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.6;
+}
+
+.m-form-section__hint a {
+  color: var(--star);
+}
+
+/* 网络超时这类短标签的整数字段并排两列。 */
+.m-number-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 0.75rem;
+}
+
+/* 数字输入框与“无限”开关并排。 */
+.m-number-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.m-number-row .m-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.m-chip {
+  display: inline-flex;
+  min-height: 2.5rem;
+  align-items: center;
+  padding: 0 0.875rem;
+  border: 1px solid var(--input);
+  border-radius: 999px;
+  color: var(--secondary-foreground);
+  background: transparent;
+  font: 500 0.8125rem/1 var(--font-sans);
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.m-chip:active:not(:disabled) {
+  background: var(--accent);
+}
+
+.m-chip[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--ring) 45%, var(--border));
+  color: var(--star-bright);
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+.m-chip:disabled {
+  opacity: 0.45;
+}

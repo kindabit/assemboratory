@@ -1,0 +1,220 @@
+/* 文件编辑页与 CodeMirror 编辑器。 */
+
+.m-editor {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--background);
+}
+
+.m-editor__notice {
+  flex: none;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+
+.m-editor__stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.m-editor__host {
+  min-height: 0;
+  flex: 1;
+}
+
+.m-editor__overlay {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1.5rem;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.m-editor__overlay > svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--destructive);
+}
+
+.m-editor__overlay > span {
+  max-width: 24rem;
+  overflow-wrap: anywhere;
+}
+
+/* 输入法上方的辅助按键栏。 */
+.m-editor-bar {
+  display: flex;
+  flex: none;
+  gap: 0.375rem;
+  padding: 0.375rem 0.5rem;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+.m-key {
+  display: grid;
+  min-width: 3rem;
+  height: 2.5rem;
+  place-items: center;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--secondary-foreground);
+  background: var(--muted);
+  font: 500 0.875rem/1 var(--font-sans);
+  touch-action: manipulation;
+}
+
+.m-key:active {
+  background: var(--accent);
+}
+
+.m-key svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+/* ---- CodeMirror ---- */
+
+.m-editor .cm-editor {
+  height: 100%;
+  color: var(--foreground);
+  background: var(--background);
+  /* 字号不小于 16px，避免 iOS 聚焦时自动放大页面。 */
+  font-family: var(--font-mono);
+  font-size: 16px;
+}
+
+.m-editor .cm-editor.cm-focused {
+  outline: none;
+}
+
+.m-editor .cm-scroller {
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: inherit;
+  line-height: 1.6;
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-editor .cm-content {
+  min-height: 100%;
+  padding: 0.5rem 0 1.5rem;
+  caret-color: var(--star);
+}
+
+.m-editor .cm-line {
+  padding: 0 0.75rem 0 0.5rem;
+}
+
+.m-editor .cm-gutters {
+  border-right: 1px solid var(--hairline);
+  color: color-mix(in srgb, var(--muted-foreground) 70%, transparent);
+  background: var(--background);
+  font-size: 0.75rem;
+}
+
+.m-editor .cm-lineNumbers .cm-gutterElement {
+  padding: 0 0.5rem 0 0.375rem;
+}
+
+.m-editor .cm-activeLine {
+  background: color-mix(in srgb, var(--star) 4%, transparent);
+}
+
+.m-editor .cm-activeLineGutter {
+  background: transparent;
+  color: var(--foreground);
+}
+
+.m-editor .cm-matchingBracket {
+  background: color-mix(in srgb, var(--star) 14%, transparent);
+  outline: 1px solid color-mix(in srgb, var(--star) 30%, transparent);
+}
+
+.m-editor .cm-selectionBackground,
+.m-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+@media (min-width: 700px) {
+  .m-editor .cm-editor {
+    font-size: 14px;
+  }
+}
+
+/* ---- 语法着色 ---- */
+
+.m-editor .m-tok-keyword {
+  color: var(--syntax-keyword);
+}
+
+.m-editor .m-tok-name {
+  color: var(--syntax-name);
+}
+
+.m-editor .m-tok-type {
+  color: var(--syntax-type);
+}
+
+.m-editor .m-tok-string {
+  color: var(--syntax-string);
+}
+
+.m-editor .m-tok-number {
+  color: var(--syntax-number);
+}
+
+.m-editor .m-tok-comment {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.m-editor .m-tok-operator {
+  color: var(--syntax-operator);
+}
+
+.m-editor .m-tok-property {
+  color: var(--syntax-property);
+}
+
+.m-editor .m-tok-variable {
+  color: var(--foreground);
+}
+
+.m-editor .m-tok-strong {
+  color: var(--foreground);
+  font-weight: 650;
+}
+
+.m-editor .m-tok-emphasis {
+  font-style: italic;
+}
+
+.m-editor .m-tok-link {
+  color: var(--star);
+  text-decoration: underline;
+}
+
+.m-editor .m-tok-meta {
+  color: var(--muted-foreground);
+}
+
+.m-editor .m-tok-invalid {
+  color: var(--syntax-invalid);
+}

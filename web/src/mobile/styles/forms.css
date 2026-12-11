@@ -1,0 +1,180 @@
+/*
+ * 移动端表单原语：字段、输入框、选择行、勾选行。
+ *
+ * 新建、配置、缓存保活等页面共用。输入框字号不小于 16px，避免 iOS 聚焦时自动放大页面。
+ */
+
+.m-field {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 1.25rem;
+}
+
+.m-field__label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.m-field__label small {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.m-field__message {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.m-field__message--error {
+  color: var(--destructive);
+}
+
+.m-input,
+.m-textarea {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.6875rem 0.875rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  outline: none;
+  color: var(--foreground);
+  background: var(--background);
+  font: 1rem/1.5 var(--font-sans);
+  transition:
+    border-color var(--duration-fast),
+    box-shadow var(--duration-fast);
+}
+
+.m-textarea {
+  min-height: 4.5rem;
+  resize: vertical;
+}
+
+.m-input::placeholder,
+.m-textarea::placeholder {
+  color: var(--muted-foreground);
+}
+
+.m-input:focus,
+.m-textarea:focus {
+  border-color: color-mix(in srgb, var(--ring) 60%, var(--border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 14%, transparent);
+}
+
+.m-input:disabled,
+.m-textarea:disabled {
+  opacity: 0.55;
+}
+
+.m-input[aria-invalid='true'] {
+  border-color: color-mix(in srgb, var(--destructive) 60%, var(--border));
+}
+
+/* 点击后打开选择器的行。 */
+.m-pick {
+  display: flex;
+  width: 100%;
+  min-height: 3.5rem;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-md);
+  color: var(--foreground);
+  background: var(--background);
+  font: inherit;
+  text-align: left;
+  touch-action: manipulation;
+}
+
+.m-pick:active:not(:disabled) {
+  background: var(--accent);
+}
+
+.m-pick:disabled {
+  opacity: 0.55;
+}
+
+.m-pick > svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.m-pick__copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 0.1875rem;
+}
+
+.m-pick__copy strong {
+  overflow: hidden;
+  font-size: 1rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-pick__copy small {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-pick__copy .m-pick__path {
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* 整行可点按的勾选行。 */
+.m-check {
+  display: flex;
+  min-height: var(--touch-target);
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  touch-action: manipulation;
+}
+
+.m-check:has(input:checked) {
+  border-color: color-mix(in srgb, var(--ring) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--background));
+}
+
+.m-check input {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.m-check > span {
+  display: grid;
+  min-width: 0;
+  gap: 0.125rem;
+}
+
+.m-check small {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}

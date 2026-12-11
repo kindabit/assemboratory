@@ -1,0 +1,677 @@
+/* 对话页面：消息、实时输出、工具交互、附件与输入框。 */
+
+.m-chat__notice {
+  flex: none;
+  margin: 0.75rem 1rem 0;
+}
+
+.m-chat__notice strong {
+  display: block;
+}
+
+.m-chat__stream {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.m-chat__viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.m-chat__column {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1.25rem 1rem 1.5rem;
+}
+
+.m-chat__history {
+  align-self: center;
+  margin-top: -0.5rem;
+  color: var(--muted-foreground);
+}
+
+.m-chat__jump {
+  position: absolute;
+  right: 1rem;
+  bottom: 0.75rem;
+  display: grid;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--star);
+  background: var(--popover);
+  box-shadow: var(--shadow-pop);
+  touch-action: manipulation;
+}
+
+.m-chat__jump svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.m-chat .markdown-body {
+  font-size: 0.9375rem;
+}
+
+/* ---- 消息 ---- */
+
+.m-msg {
+  min-width: 0;
+}
+
+.m-msg__meta {
+  display: flex;
+  min-height: 1.5rem;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.375rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.m-msg__meta > span:first-child {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.m-msg--output .m-msg__meta > span:first-child {
+  color: var(--star);
+}
+
+.m-msg__cut {
+  display: inline-flex;
+  min-height: var(--touch-target);
+  align-items: center;
+  gap: 0.375rem;
+  margin: -0.625rem 0 -0.625rem auto;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--star);
+  background: transparent;
+  font: inherit;
+  font-size: 0.8125rem;
+  touch-action: manipulation;
+}
+
+.m-msg__cut:active {
+  background: var(--accent);
+}
+
+.m-msg__cut svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.m-msg--user {
+  width: fit-content;
+  max-width: 86%;
+  margin-left: auto;
+  padding: 0.5rem 0.875rem 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--primary) 38%, var(--border));
+  border-radius: var(--radius-lg) var(--radius-lg) 0.25rem var(--radius-lg);
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+}
+
+.m-msg--user .m-msg__meta {
+  justify-content: flex-end;
+}
+
+.m-msg--inbox {
+  border-style: dashed;
+}
+
+.m-msg__source {
+  display: block;
+  margin-bottom: 0.375rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.m-msg__text {
+  color: var(--foreground);
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.m-msg__system {
+  padding: 0.625rem 0.875rem;
+  border-left: 2px solid var(--input);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.m-msg__error {
+  margin: 0;
+  color: var(--destructive);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* ---- 折叠块：思考过程、工具调用与工具结果 ---- */
+
+.m-fold {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+
+.m-fold summary {
+  display: flex;
+  min-height: var(--touch-target);
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.75rem;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font-size: 0.8125rem;
+  list-style: none;
+  touch-action: manipulation;
+}
+
+.m-fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.m-fold summary::before {
+  content: '';
+  width: 0.3rem;
+  height: 0.3rem;
+  flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.m-fold[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.m-fold__preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-fold__body {
+  padding: 0 0.75rem 0.75rem;
+}
+
+.m-fold__body .markdown-body {
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+}
+
+.m-fold__code {
+  display: block;
+  padding: 0.5rem 0.75rem;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font: 0.6875rem/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.m-fold__pre {
+  max-height: 18rem;
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  color: var(--muted-foreground);
+  font: 0.75rem/1.6 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 思考过程没有内容边框，展开前只是一行安静的文字。 */
+.m-fold--cot {
+  border-color: transparent;
+  background: transparent;
+}
+
+.m-fold--cot summary {
+  padding: 0 0.25rem;
+}
+
+.m-fold--cot .m-fold__body {
+  padding: 0 0.25rem 0.25rem;
+}
+
+.m-fold--cot .m-fold__body .markdown-body {
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--muted) 60%, transparent);
+}
+
+/* ---- 实时输出 ---- */
+
+.m-live {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--card) 55%, var(--muted));
+}
+
+.m-live.is-active {
+  border-color: color-mix(in srgb, var(--ring) 38%, var(--border));
+}
+
+.m-live__head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.m-live__head svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* ---- 附件 ---- */
+
+.m-media {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.625rem;
+}
+
+.m-media__thumb {
+  position: relative;
+  display: grid;
+  width: 5.5rem;
+  height: 5.5rem;
+  place-items: center;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--muted-foreground);
+  background: var(--muted);
+  touch-action: manipulation;
+}
+
+.m-media__thumb img,
+.m-media__thumb video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.m-media__thumb svg {
+  width: 1.5rem;
+  height: 1.5rem;
+  opacity: 0.7;
+}
+
+.m-media__type {
+  position: absolute;
+  top: 0.25rem;
+  left: 0.25rem;
+  padding: 0.0625rem 0.3125rem;
+  border-radius: var(--radius-sm);
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  font: 0.625rem/1.4 var(--font-mono);
+}
+
+.m-media-preview {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.m-media-preview img,
+.m-media-preview video {
+  display: block;
+  width: 100%;
+  max-height: calc(var(--m-vh, 100dvh) * 0.5);
+  border-radius: var(--radius-sm);
+  background: var(--media-stage);
+  object-fit: contain;
+}
+
+.m-media-preview audio {
+  width: 100%;
+}
+
+.m-media-preview__icon {
+  width: 1rem;
+  height: 1rem;
+  margin-right: 0.375rem;
+  vertical-align: -0.125rem;
+}
+
+/* ---- 工具交互 ---- */
+
+.m-interactions {
+  flex: none;
+  display: grid;
+  gap: 0.5rem;
+  max-height: calc(var(--m-vh, 100dvh) * 0.42);
+  padding: 0.625rem 0.75rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid color-mix(in srgb, var(--ring) 22%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+}
+
+.m-interaction {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.875rem;
+  border: 1px solid color-mix(in srgb, var(--ring) 28%, var(--border));
+  border-radius: var(--radius-lg);
+  background: var(--card);
+}
+
+.m-interaction__head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.m-interaction__head svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  align-self: center;
+  color: var(--star);
+}
+
+.m-interaction__head strong {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.m-interaction__head span {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.m-interaction__message {
+  max-height: 9rem;
+  margin: 0;
+  overflow: auto;
+  font: 0.75rem/1.6 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.m-interaction__question {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.m-interaction__question + .m-interaction__question {
+  padding-top: 0.625rem;
+  border-top: 1px dashed var(--border);
+}
+
+.m-interaction__detail {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.m-interaction__actions {
+  display: flex;
+  gap: 0.625rem;
+}
+
+.m-interaction__actions .m-btn {
+  flex: 1;
+}
+
+/* ---- 异步工具 ---- */
+
+.m-async {
+  flex: none;
+  display: grid;
+  max-height: 7.5rem;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+}
+
+.m-async__item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.5rem 0.25rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.m-async__item:last-child {
+  border-bottom: 0;
+}
+
+.m-async__copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 0.125rem;
+}
+
+.m-async__copy strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.m-async__copy span {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+
+.m-async__copy code {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font: 0.6875rem/1.4 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 输入框 ---- */
+
+.m-composer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem calc(0.5rem + var(--safe-bottom));
+  border-top: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--background) 90%, transparent);
+}
+
+/* 输入法已经占住底部安全区，不需要再留这段空白。 */
+.m-app[data-keyboard='open'] .m-composer {
+  padding-bottom: 0.5rem;
+}
+
+.m-composer__attachments {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0 0.25rem;
+  overflow-x: auto;
+  list-style: none;
+}
+
+.m-composer__chip {
+  display: flex;
+  max-width: 14rem;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--muted);
+}
+
+.m-composer__thumb {
+  display: grid;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  color: var(--muted-foreground);
+  background: var(--background);
+}
+
+.m-composer__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.m-composer__thumb svg {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.m-composer__chip-copy {
+  display: grid;
+  min-width: 0;
+  gap: 0.125rem;
+}
+
+.m-composer__chip-copy > span {
+  overflow: hidden;
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-composer__chip-copy small {
+  color: var(--muted-foreground);
+  font-size: 0.6875rem;
+}
+
+.m-composer__error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0 0.25rem;
+  color: var(--destructive);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.m-composer__error svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: none;
+  margin-top: 0.125rem;
+}
+
+.m-composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.25rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  transition: border-color var(--duration-fast);
+}
+
+.m-composer__row:focus-within {
+  border-color: color-mix(in srgb, var(--ring) 50%, var(--border));
+}
+
+/* 字号不小于 16px，避免 iOS 聚焦时自动放大页面；高度上限随可见视口收缩。 */
+.m-composer__input {
+  min-width: 0;
+  min-height: var(--touch-target);
+  max-height: min(8rem, calc(var(--m-vh, 100dvh) * 0.26));
+  flex: 1;
+  padding: 0.6875rem 0;
+  overflow-y: auto;
+  border: 0;
+  outline: 0;
+  resize: none;
+  color: var(--foreground);
+  background: transparent;
+  font: 1rem/1.5 var(--font-sans);
+}
+
+.m-composer__input::placeholder {
+  color: var(--muted-foreground);
+}
+
+.m-composer__input:disabled {
+  color: var(--muted-foreground);
+}
+
+.m-composer__file {
+  display: none;
+}
+
+.m-composer__send {
+  display: grid;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  color: var(--primary-foreground);
+  background: var(--primary);
+  touch-action: manipulation;
+  transition:
+    background-color var(--duration-fast),
+    opacity var(--duration-fast);
+}
+
+.m-composer__send svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.m-composer__send:active:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.m-composer__send:disabled {
+  opacity: 0.35;
+}

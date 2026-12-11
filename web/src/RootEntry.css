@@ -1,0 +1,16 @@
+/* 入口选择页：根路径的内联跳转脚本没有执行时的兜底。 */
+
+.root-entry {
+  background: var(--abyss);
+}
+
+.app-fatal-error .root-entry__hint {
+  color: var(--muted-foreground);
+}
+
+.root-entry__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+}

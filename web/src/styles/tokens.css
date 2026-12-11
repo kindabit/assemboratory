@@ -62,6 +62,31 @@
 
   /* 布局 */
   --sidebar-width: 17.5rem;
+
+  /* 移动端：触控尺寸与刘海/底部横条安全区 */
+  --touch-target: 2.75rem;
+  --mobile-header-height: 3.5rem;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
+  /* 氛围：海面的微光与海床 */
+  --sea-top: #0b0f16;
+  --sea-glow: rgb(74 118 196 / 0.16);
+  --scrim: rgb(3 5 8 / 0.6);
+  --media-stage: #000;
+
+  /* 代码着色：低饱和的星光色系，与界面同样柔和 */
+  --syntax-keyword: #9db4f2;
+  --syntax-name: #c3cff0;
+  --syntax-type: #86c5d8;
+  --syntax-string: #a5d3bd;
+  --syntax-number: #e0bd8c;
+  --syntax-comment: #6b7a94;
+  --syntax-operator: #93a1b8;
+  --syntax-property: #b7c6ea;
+  --syntax-invalid: #e0847a;
 }
 
 @theme inline {
