@@ -16,15 +16,20 @@ mod user_message_cut_in;
 #[cfg(test)]
 mod tests;
 
+use std::path::PathBuf;
+
 use axum::{
     Router,
-    extract::{DefaultBodyLimit, FromRef},
-    middleware,
+    body::Body,
+    extract::{DefaultBodyLimit, FromRef, Request},
+    http::{HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::Response,
     routing::{get, post},
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 
 use crate::System;
 
@@ -159,9 +164,46 @@ fn router(system: System, shutdown: CancellationToken) -> Router {
             get(blob::get_preview::get_preview),
         )
         // `npm run build` 后由同一入口托管 React 前端；未构建时只影响静态文件，不影响 API。
-        .fallback_service(
-            ServeDir::new("web/dist").not_found_service(ServeFile::new("web/dist/index.html")),
-        )
+        .fallback_service(ServeDir::new("web/dist"))
         .layer(middleware::from_fn(common::request_id_middleware))
+        .layer(middleware::from_fn(spa_history_fallback))
         .with_state(HttpState { system, shutdown })
+}
+
+/// 前端入口文件，相对进程的工作目录。
+const SPA_INDEX_PATH: &str = "web/dist/index.html";
+
+/// 前端是单页应用：浏览器直接打开或刷新 `/mobile/...` 这类前端路由时，静态目录里没有对应文件，
+/// 需要返回 `index.html`。
+///
+/// 只处理“浏览器导航到 HTML 页面”的 GET / HEAD 请求；API 请求与缺失的静态资源保持 404。
+/// 每次都返回完整内容、不参与条件请求：静态目录的回退会把 304 变成 404，第二次打开就成了空页面。
+async fn spa_history_fallback(request: Request, next: Next) -> Response {
+    spa_history_fallback_from(PathBuf::from(SPA_INDEX_PATH), request, next).await
+}
+
+/// `spa_history_fallback` 的实现；入口文件路径作为参数，测试可以传入临时文件。
+async fn spa_history_fallback_from(index: PathBuf, request: Request, next: Next) -> Response {
+    let is_navigation = (request.method() == Method::GET || request.method() == Method::HEAD)
+        && request
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|accept| accept.contains("text/html"));
+    let response = next.run(request).await;
+    if !is_navigation || response.status() != StatusCode::NOT_FOUND {
+        return response;
+    }
+    let Ok(shell) = tokio::fs::read(index).await else {
+        // 前端还没有构建：保持 404。
+        return response;
+    };
+    let mut shell = Response::new(Body::from(shell));
+    let headers = shell.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    shell
 }

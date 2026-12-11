@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
-use super::router;
+use super::{router, spa_history_fallback_from};
 use crate::{
     System,
     service::{
@@ -976,6 +976,104 @@ async fn resolve_tool_interaction_settles_a_question_over_http() {
                 && answers[0].free_answer == "用 Go"
     ));
     assert!(system.list_tool_interactions(agent_id).await.is_empty());
+}
+
+#[tokio::test]
+async fn spa_history_fallback_serves_the_shell_only_for_html_navigations() {
+    use axum::{middleware, routing::get};
+
+    let directory = tempfile::tempdir().unwrap();
+    let index = directory.path().join("index.html");
+    let shell = "<!doctype html><title>shell</title>";
+    tokio::fs::write(&index, shell).await.unwrap();
+
+    // 用一个总是 404 的兜底代替静态目录，测试不依赖 `web/dist` 是否已构建。
+    let app: Router = Router::new()
+        .route("/", get(|| async { "root file" }))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn(move |request, next| {
+            spa_history_fallback_from(index.clone(), request, next)
+        }));
+
+    let send = |method: &str, uri: &str, accept: Option<&str>| {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(accept) = accept {
+            builder = builder.header(header::ACCEPT, accept);
+        }
+        app.clone().oneshot(builder.body(Body::empty()).unwrap())
+    };
+
+    let navigation = send(
+        "GET",
+        "/mobile/agents/a1",
+        Some("text/html,application/xhtml+xml"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(navigation.status(), StatusCode::OK);
+    assert_eq!(
+        navigation.headers().get(header::CONTENT_TYPE).unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        navigation.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-cache"
+    );
+    let body = navigation.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), shell.as_bytes());
+
+    // 第二次打开时浏览器会带缓存校验头：仍然返回完整内容，而不是 304。
+    let revalidated = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mobile")
+                .header(header::ACCEPT, "text/html")
+                .header(header::IF_NONE_MATCH, "\"stale-etag\"")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revalidated.status(), StatusCode::OK);
+    let body = revalidated.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), shell.as_bytes());
+
+    let head_navigation = send("HEAD", "/desktop", Some("text/html")).await.unwrap();
+    assert_eq!(head_navigation.status(), StatusCode::OK);
+
+    let asset = send("GET", "/assets/missing.js", Some("*/*"))
+        .await
+        .unwrap();
+    assert_eq!(asset.status(), StatusCode::NOT_FOUND);
+
+    let post = send("POST", "/unknown", Some("text/html")).await.unwrap();
+    assert_eq!(post.status(), StatusCode::NOT_FOUND);
+
+    // 静态目录里真实存在的文件不受影响。
+    let existing = send("GET", "/", Some("text/html")).await.unwrap();
+    assert_eq!(existing.status(), StatusCode::OK);
+    let body = existing.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.as_ref(), b"root file");
+
+    // 前端还没有构建时保持 404。
+    let missing_index = directory.path().join("missing.html");
+    let without_shell: Router = Router::new()
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(middleware::from_fn(move |request, next| {
+            spa_history_fallback_from(missing_index.clone(), request, next)
+        }));
+    let response = without_shell
+        .oneshot(
+            Request::builder()
+                .uri("/mobile")
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
