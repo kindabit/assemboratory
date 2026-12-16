@@ -1,11 +1,12 @@
-import { memo, useLayoutEffect, useMemo, useRef } from 'react'
-import { ArrowDownToLine, CornerDownRight, History } from 'lucide-react'
+import { memo, useCallback, useMemo } from 'react'
+import { ArrowDown, ArrowDownToLine, CornerDownRight, History } from 'lucide-react'
 
-import { Button, EmptyState } from '@/components/ui'
+import { Button, EmptyState, IconButton } from '@/components/ui'
 import { MarkdownView } from '@/features/markdown'
 import { MediaList } from '@/features/media'
 import { userMessageCutIn } from '@/lib/api'
 import { errorMessage } from '@/lib/errors'
+import { useStickyScroll } from '@/lib/useStickyScroll'
 import { cn } from '@/lib/utils'
 import type { Message, MessageType } from '@/types/contract'
 import type { ConversationState } from '../model'
@@ -123,16 +124,15 @@ export interface MessageListProps {
 }
 
 export function MessageList({ store, state, onError }: MessageListProps) {
-  const viewport = useRef<HTMLDivElement>(null)
+  const setFollowOutput = useCallback((locked: boolean) => store.setFollowOutput(locked), [store])
+  const { viewportRef: viewport, onScroll, scrollToBottom } = useStickyScroll({
+    locked: state.followOutput,
+    onLockedChange: setFollowOutput,
+  })
   const { messages, inboxIds } = useMemo(() => {
     const merged = [...state.messages, ...state.inbox].sort((left, right) => left.createdAt - right.createdAt || left.id - right.id)
     return { messages: merged, inboxIds: new Set(state.inbox.map((item) => item.id)) }
   }, [state.messages, state.inbox])
-
-  useLayoutEffect(() => {
-    const node = viewport.current
-    if (node && state.followOutput) node.scrollTop = node.scrollHeight
-  }, [state.followOutput, state.messageVersion, state.live])
 
   async function loadHistory() {
     const node = viewport.current
@@ -152,32 +152,44 @@ export function MessageList({ store, state, onError }: MessageListProps) {
     })
   }
 
+  function jumpToBottom() {
+    scrollToBottom()
+    store.setFollowOutput(true)
+  }
+
   return (
-    <div
-      className="message-viewport"
-      ref={viewport}
-      onScroll={(event) => {
-        const node = event.currentTarget
-        store.setFollowOutput(node.scrollHeight - node.scrollTop - node.clientHeight < 48)
-      }}
-    >
-      <div className="message-column">
-        {state.history.hasMore ? (
-          <Button variant="outline" size="sm" className="history-button" disabled={state.history.loading} onClick={() => void loadHistory()}>
-            <History />
-            {state.history.loading ? '读取中…' : '加载更早消息'}
-          </Button>
-        ) : null}
-        {state.history.error ? <p className="message-error">{state.history.error}</p> : null}
-        {messages.length === 0 && !state.live.hasContent ? (
-          <EmptyState icon={<ArrowDownToLine />} title="从一个想法开始" description="发送消息，或让 Agent 在当前工作目录中执行一项任务。" className="conversation-empty" />
-        ) : null}
-        {messages.map((message) => {
-          const inbox = inboxIds.has(message.id)
-          return <MessageCard key={`${inbox ? 'inbox' : 'message'}-${message.id}`} message={message} inbox={inbox} onError={onError} />
-        })}
-        <LiveResponse live={state.live} />
+    <div className="message-stream">
+      <div className="message-viewport" ref={viewport} onScroll={onScroll}>
+        <div className="message-column">
+          {state.history.hasMore ? (
+            <Button variant="outline" size="sm" className="history-button" disabled={state.history.loading} onClick={() => void loadHistory()}>
+              <History />
+              {state.history.loading ? '读取中…' : '加载更早消息'}
+            </Button>
+          ) : null}
+          {state.history.error ? <p className="message-error">{state.history.error}</p> : null}
+          {messages.length === 0 && !state.live.hasContent ? (
+            <EmptyState icon={<ArrowDownToLine />} title="从一个想法开始" description="发送消息，或让 Agent 在当前工作目录中执行一项任务。" className="conversation-empty" />
+          ) : null}
+          {messages.map((message) => {
+            const inbox = inboxIds.has(message.id)
+            return <MessageCard key={`${inbox ? 'inbox' : 'message'}-${message.id}`} message={message} inbox={inbox} onError={onError} />
+          })}
+          <LiveResponse live={state.live} />
+        </div>
       </div>
+      {!state.followOutput ? (
+        <IconButton
+          className="message-jump-button"
+          label="滚动到底部"
+          tooltip="滚动到底部并锁定最新输出"
+          side="top"
+          size="icon"
+          onClick={jumpToBottom}
+        >
+          <ArrowDown aria-hidden="true" />
+        </IconButton>
+      ) : null}
     </div>
   )
 }

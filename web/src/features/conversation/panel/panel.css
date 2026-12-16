@@ -191,11 +191,35 @@
 
 /* ---- 消息 ---- */
 
+.message-stream {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
 .message-viewport {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+.message-jump-button {
+  position: absolute;
+  right: 1rem;
+  bottom: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--star);
+  background: var(--popover);
+  box-shadow: var(--shadow-pop);
+}
+
+.message-jump-button:hover {
+  color: var(--star-bright);
+  background: var(--accent);
 }
 
 .message-column {

@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { useCallback, useMemo } from 'react'
 import { ArrowDown, ArrowDownToLine, History } from 'lucide-react'
 
 import { EmptyState, Spinner } from '@/components/ui'
 import type { ConversationState } from '@/features/conversation/model'
 import type { ConversationStore } from '@/features/conversation/store/conversationStore'
+import { useStickyScroll } from '@/lib/useStickyScroll'
 import { TouchButton } from '@/mobile/components/TouchButton'
 
 import { MobileLiveResponse } from './LiveResponse'
@@ -17,27 +18,16 @@ export interface MessageListProps {
 
 /** 对话消息区：贴底跟随、加载更早消息与实时输出。 */
 export function MessageList({ store, state, onError }: MessageListProps) {
-  const viewport = useRef<HTMLDivElement>(null)
+  const setFollowOutput = useCallback((locked: boolean) => store.setFollowOutput(locked), [store])
+  const { viewportRef: viewport, onScroll, scrollToBottom } = useStickyScroll({
+    locked: state.followOutput,
+    onLockedChange: setFollowOutput,
+    threshold: 64,
+  })
   const { messages, inboxIds } = useMemo(() => {
     const merged = [...state.messages, ...state.inbox].sort((left, right) => left.createdAt - right.createdAt || left.id - right.id)
     return { messages: merged, inboxIds: new Set(state.inbox.map((item) => item.id)) }
   }, [state.messages, state.inbox])
-
-  useLayoutEffect(() => {
-    const node = viewport.current
-    if (node && state.followOutput) node.scrollTop = node.scrollHeight
-  }, [state.followOutput, state.messageVersion, state.live])
-
-  useEffect(() => {
-    const node = viewport.current
-    if (!node || typeof ResizeObserver === 'undefined') return
-    // 输入法弹出、输入框长高都会让可视区域骤变；仍在贴底时把最新消息留在输入法上方。
-    const observer = new ResizeObserver(() => {
-      if (store.getSnapshot().followOutput) node.scrollTop = node.scrollHeight
-    })
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [store])
 
   async function loadHistory() {
     const node = viewport.current
@@ -58,20 +48,13 @@ export function MessageList({ store, state, onError }: MessageListProps) {
   }
 
   const jumpToLatest = () => {
-    const node = viewport.current
-    if (node) node.scrollTop = node.scrollHeight
+    scrollToBottom()
+    store.setFollowOutput(true)
   }
 
   return (
     <div className="m-chat__stream">
-      <div
-        className="m-chat__viewport"
-        ref={viewport}
-        onScroll={(event) => {
-          const node = event.currentTarget
-          store.setFollowOutput(node.scrollHeight - node.scrollTop - node.clientHeight < 64)
-        }}
-      >
+      <div className="m-chat__viewport" ref={viewport} onScroll={onScroll}>
         <div className="m-chat__column">
           {state.history.hasMore ? (
             <TouchButton variant="ghost" className="m-chat__history" disabled={state.history.loading} onClick={() => void loadHistory()}>
