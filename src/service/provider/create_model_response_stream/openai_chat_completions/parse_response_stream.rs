@@ -180,7 +180,14 @@ fn parse_response_data(data: Value) -> Result<Vec<ModelResponseDelta>, CreateStr
 
     if let Some(choice) = completion.choices.into_iter().next() {
         let delta = choice.delta;
-        if let Some(text) = delta.reasoning_content {
+        // 部分线路/场景会把思维链放在非标准字段中。与 OpenCode 一致，
+        // 依次尝试 reasoning_content、reasoning、reasoning_text，空字符串不参与回退。
+        let reasoning = delta
+            .reasoning_content
+            .filter(|text| !text.is_empty())
+            .or(delta.reasoning.filter(|text| !text.is_empty()))
+            .or(delta.reasoning_text.filter(|text| !text.is_empty()));
+        if let Some(text) = reasoning {
             deltas.push(ModelResponseDelta::Cot(AbstractCotMessage { text }));
         }
         if let Some(text) = delta.content {
@@ -260,6 +267,8 @@ struct RawStreamChoice {
 struct RawStreamDelta {
     content: Option<String>,
     reasoning_content: Option<String>,
+    reasoning: Option<String>,
+    reasoning_text: Option<String>,
     tool_calls: Option<Vec<RawStreamToolCall>>,
 }
 
@@ -283,9 +292,20 @@ struct RawStreamFunctionCall {
 mod tests {
     use super::*;
 
+    fn parse(data: Value) -> Vec<ModelResponseDelta> {
+        parse_response_data(data).unwrap()
+    }
+
+    fn cot_text(deltas: &[ModelResponseDelta]) -> &str {
+        let [ModelResponseDelta::Cot(cot)] = deltas else {
+            panic!("expected one Cot delta");
+        };
+        &cot.text
+    }
+
     #[test]
     fn usage_only_chunks_include_reasoning_tokens() {
-        let deltas = parse_response_data(serde_json::json!({
+        let deltas = parse(serde_json::json!({
             "choices": [],
             "usage": {
                 "prompt_tokens": 100,
@@ -293,8 +313,7 @@ mod tests {
                 "prompt_tokens_details": { "cached_tokens": 64 },
                 "completion_tokens_details": { "reasoning_tokens": 12 }
             }
-        }))
-        .unwrap();
+        }));
         assert_eq!(deltas.len(), 1);
         let ModelResponseDelta::Usage(usage) = &deltas[0] else {
             panic!("expected a usage delta");
@@ -304,6 +323,70 @@ mod tests {
         assert_eq!(usage.cache_hit_tokens, Some(64));
         assert_eq!(usage.cache_miss_tokens, Some(36));
         assert_eq!(usage.reasoning_tokens, Some(12));
+    }
+
+    #[test]
+    fn nonstandard_reasoning_field_is_parsed_as_cot() {
+        assert_eq!(
+            cot_text(&parse(serde_json::json!({
+                "choices": [{ "delta": { "reasoning": "thinking" } }]
+            }))),
+            "thinking"
+        );
+    }
+
+    #[test]
+    fn reasoning_text_field_is_parsed_as_cot() {
+        assert_eq!(
+            cot_text(&parse(serde_json::json!({
+                "choices": [{ "delta": { "reasoning_text": "thinking" } }]
+            }))),
+            "thinking"
+        );
+    }
+
+    #[test]
+    fn standard_reasoning_content_takes_precedence_over_fallbacks() {
+        assert_eq!(
+            cot_text(&parse(serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "reasoning_content": "standard",
+                        "reasoning": "fallback",
+                        "reasoning_text": "text-fallback"
+                    }
+                }]
+            }))),
+            "standard"
+        );
+    }
+
+    #[test]
+    fn empty_reasoning_fields_fall_back_to_next_field() {
+        assert_eq!(
+            cot_text(&parse(serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "reasoning_content": "",
+                        "reasoning": "fallback",
+                        "reasoning_text": "text-fallback"
+                    }
+                }]
+            }))),
+            "fallback"
+        );
+        assert_eq!(
+            cot_text(&parse(serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "reasoning_content": "",
+                        "reasoning": "",
+                        "reasoning_text": "text-fallback"
+                    }
+                }]
+            }))),
+            "text-fallback"
+        );
     }
 
     #[test]
